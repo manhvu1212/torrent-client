@@ -1,0 +1,15 @@
+{"at": "2026-12-16T16:21:17+0700", "transport": "tcp", "subject": "tc-pread", "kind": "v1", "round": 0, "seconds": 18.05, "mb_s": 907, "cpu_s": 29.612, "anon_peak_mb": 5.4, "samples": 180}
+{"at": "2026-12-16T16:21:33+0700", "transport": "tcp", "subject": "tc-mmap", "kind": "v1", "round": 0, "seconds": 14.08, "mb_s": 1164, "cpu_s": 23.397, "anon_peak_mb": 4.4, "samples": 141}
+{"at": "2026-12-16T16:21:49+0700", "transport": "tcp", "subject": "core", "kind": "v1", "round": 0, "seconds": 10.26, "mb_s": 1597, "cpu_s": 19.939, "anon_peak_mb": 8.4, "samples": 103}
+{"at": "2026-12-16T16:22:08+0700", "transport": "tcp", "subject": "qbt-lt2", "kind": "v1", "round": 0, "seconds": 10.5, "mb_s": 1561, "cpu_s": 17.705, "anon_peak_mb": 16.0, "samples": 105}
+{"at": "2026-12-16T16:22:28+0700", "transport": "tcp", "subject": "qbt-lt1", "kind": "v1", "round": 0, "seconds": 14.34, "mb_s": 1143, "cpu_s": 20.001, "anon_peak_mb": 522.1, "samples": 143}
+{"at": "2026-12-16T16:22:44+0700", "transport": "tcp", "subject": "tc-mmap", "kind": "v1", "round": 1, "seconds": 13.28, "mb_s": 1234, "cpu_s": 20.25, "anon_peak_mb": 4.4, "samples": 133}
+{"at": "2026-12-16T16:22:57+0700", "transport": "tcp", "subject": "core", "kind": "v1", "round": 1, "seconds": 8.2, "mb_s": 1998, "cpu_s": 14.524, "anon_peak_mb": 8.4, "samples": 82}
+{"at": "2026-12-16T16:23:14+0700", "transport": "tcp", "subject": "qbt-lt2", "kind": "v1", "round": 1, "seconds": 9.03, "mb_s": 1814, "cpu_s": 15.428, "anon_peak_mb": 16.0, "samples": 91}
+{"at": "2026-12-16T16:23:34+0700", "transport": "tcp", "subject": "qbt-lt1", "kind": "v1", "round": 1, "seconds": 14.08, "mb_s": 1164, "cpu_s": 19.578, "anon_peak_mb": 522.2, "samples": 141}
+{"at": "2026-12-16T16:23:47+0700", "transport": "tcp", "subject": "tc-pread", "kind": "v1", "round": 1, "seconds": 11.32, "mb_s": 1447, "cpu_s": 22.037, "anon_peak_mb": 5.4, "samples": 113}
+{"at": "2026-12-16T16:24:03+0700", "transport": "tcp", "subject": "core", "kind": "v1", "round": 2, "seconds": 10.09, "mb_s": 1623, "cpu_s": 16.892, "anon_peak_mb": 8.4, "samples": 101}
+{"at": "2026-12-16T16:24:22+0700", "transport": "tcp", "subject": "qbt-lt2", "kind": "v1", "round": 2, "seconds": 10.04, "mb_s": 1631, "cpu_s": 17.282, "anon_peak_mb": 16.0, "samples": 101}
+{"at": "2026-12-16T16:24:46+0700", "transport": "tcp", "subject": "qbt-lt1", "kind": "v1", "round": 2, "seconds": 17.34, "mb_s": 945, "cpu_s": 24.377, "anon_peak_mb": 522.2, "samples": 173}
+{"at": "2026-12-16T16:24:58+0700", "transport": "tcp", "subject": "tc-pread", "kind": "v1", "round": 2, "seconds": 9.98, "mb_s": 1641, "cpu_s": 17.085, "anon_peak_mb": 5.4, "samples": 100}
+{"at": "2026-12-16T16:25:16+0700", "transport": "tcp", "subject": "tc-mmap", "kind": "v1", "round": 2, "seconds": 15.53, "mb_s": 1055, "cpu_s": 28.317, "anon_peak_mb": 4.4, "samples": 155}

@@ -1,0 +1,9 @@
+{"at": "2026-12-16T11:12:50+0700", "transport": "tcp", "subject": "rarest-first", "kind": "v1", "round": 0, "seeders_kib_s": 40960, "seek_s": 92.488, "mib_s": 38.6}
+{"at": "2026-12-16T11:13:47+0700", "transport": "tcp", "subject": "sequential", "kind": "v1", "round": 0, "seeders_kib_s": 40960, "seek_s": 50.92, "mib_s": 38.2}
+{"at": "2026-12-16T11:13:55+0700", "transport": "tcp", "subject": "deadline", "kind": "v1", "round": 0, "seeders_kib_s": 40960, "seek_s": 0.349, "mib_s": 31.9}
+{"at": "2026-12-16T11:15:36+0700", "transport": "tcp", "subject": "rarest-first", "kind": "v1", "round": 1, "seeders_kib_s": 40960, "seek_s": 94.793, "mib_s": 38.6}
+{"at": "2026-12-16T11:16:34+0700", "transport": "tcp", "subject": "sequential", "kind": "v1", "round": 1, "seeders_kib_s": 40960, "seek_s": 50.801, "mib_s": 38.3}
+{"at": "2026-12-16T11:16:40+0700", "transport": "tcp", "subject": "deadline", "kind": "v1", "round": 1, "seeders_kib_s": 40960, "seek_s": 0.052, "mib_s": 31.6}
+{"at": "2026-12-16T11:18:08+0700", "transport": "tcp", "subject": "rarest-first", "kind": "v1", "round": 2, "seeders_kib_s": 40960, "seek_s": 81.353, "mib_s": 38.6}
+{"at": "2026-12-16T11:19:05+0700", "transport": "tcp", "subject": "sequential", "kind": "v1", "round": 2, "seeders_kib_s": 40960, "seek_s": 50.991, "mib_s": 38.2}
+{"at": "2026-12-16T11:19:12+0700", "transport": "tcp", "subject": "deadline", "kind": "v1", "round": 2, "seeders_kib_s": 40960, "seek_s": 0.092, "mib_s": 31.3}

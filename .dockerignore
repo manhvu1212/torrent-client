@@ -1,0 +1,4 @@
+.git
+build
+bench/results
+**/__pycache__

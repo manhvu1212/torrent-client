@@ -1,0 +1,6 @@
+{
+  "name": "tc-spike",
+  "version-string": "0",
+  "builtin-baseline": "2b1889a6488e213283e331928f51f240405785cc",
+  "dependencies": ["libtorrent"]
+}

@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>shell spike</title>
+<style>
+  body { margin: 0; font: 13px system-ui; background: #16181d; color: #dde1e8 }
+  #view { height: 100vh; overflow: auto }
+  #space { position: relative }
+  .row { position: absolute; left: 0; right: 0; height: 28px; line-height: 28px; display: grid;
+         grid-template-columns: 1fr 90px 160px 100px; gap: 12px; padding: 0 12px; border-bottom: 1px solid #23262e }
+  .bar { height: 8px; margin-top: 10px; background: #2b2f39; border-radius: 4px } .bar i { display: block; height: 8px; background: #4c8dff; border-radius: 4px }
+</style>
+<div id="view"><div id="space"></div></div>
+<script>
+// Virtual list: 10 000 torrents in memory, only the visible rows in the DOM.
+const N = 10000, H = 28, view = document.getElementById('view'), space = document.getElementById('space')
+const data = Array.from({ length: N }, (_, i) => ({ name: `torrent ${i}.iso`, size: (i * 37) % 9000, done: Math.random(), speed: 0 }))
+space.style.height = N * H + 'px'
+const rows = []
+function render() {
+  const first = Math.floor(view.scrollTop / H), count = Math.ceil(view.clientHeight / H) + 1
+  while (rows.length < count) {
+    const r = document.createElement('div'); r.className = 'row'
+    r.innerHTML = '<span></span><span></span><div class="bar"><i></i></div><span></span>'; space.append(r); rows.push(r)
+  }
+  rows.forEach((r, k) => {
+    const i = first + k, t = data[i]
+    r.style.display = t && k < count ? '' : 'none'
+    if (!t) return
+    r.style.top = i * H + 'px'
+    r.children[0].textContent = t.name; r.children[1].textContent = t.size + ' MB'
+    r.children[2].firstChild.style.width = t.done * 100 + '%'; r.children[3].textContent = t.speed + ' KiB/s'
+  })
+}
+view.onscroll = render
+const frame = () => new Promise(requestAnimationFrame), report = o => fetch('/report', { method: 'POST', body: JSON.stringify(o) })
+const pct = (a, p) => a.sort((x, y) => x - y)[Math.floor((a.length - 1) * p)]
+;(async () => {
+  render(); await frame(); await frame()
+  await report({ event: 'ready' })
+  await new Promise(r => setTimeout(r, 3000))
+  const gaps = [], updates = []
+  let last = await frame()
+  for (let i = 0; i < 300; i++) {          // scroll through the list, refreshing all 10 000 rows every 30 frames
+    if (i % 30 === 0) { const t = performance.now(); for (const d of data) d.speed = (Math.random() * 9999) | 0; render(); updates.push(performance.now() - t) }
+    view.scrollTop += 900
+    const now = await frame(); gaps.push(now - last); last = now
+  }
+  view.scrollTop = 0
+  await report({ event: 'scroll', frame_p50_ms: +pct(gaps, .5).toFixed(1), frame_p95_ms: +pct(gaps, .95).toFixed(1), frame_max_ms: +pct(gaps, 1).toFixed(1), update_max_ms: +pct(updates, 1).toFixed(1) })
+})()
+</script>

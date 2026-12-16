@@ -1,0 +1,19 @@
+#pragma once
+
+#include "engine.hpp"
+
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
+
+#include <functional>
+#include <string>
+
+struct server_options
+{
+	boost::asio::ip::tcp::endpoint listen;
+	std::string token;
+	std::function<void()> shutdown; // called after POST /api/v1/shutdown has been answered
+};
+
+// Binds the API and serves it on `io`. Returns the bound endpoint (the port may have been 0). Throws when it cannot bind.
+boost::asio::ip::tcp::endpoint start_server(boost::asio::io_context& io, engine& e, server_options options);

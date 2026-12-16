@@ -1,0 +1,18 @@
+[package]
+name = "shell-tauri"
+version = "0.0.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = { version = "2", features = ["custom-protocol"] }
+
+# Tauri's recommended settings for a small binary.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

@@ -1,0 +1,12 @@
+{"client": "utorrent", "kind": "v1", "transport": "tcp", "round": 0, "done": true, "sha_ok": true, "connect_s": 2.16, "transfer_s": 22.79, "mib_s": 45, "cpu_s": 5.34, "private_mb": 15, "peak_ws_mb": 53}
+{"client": "tc", "kind": "v1", "transport": "tcp", "round": 0, "done": true, "sha_ok": true, "connect_s": 0.2, "transfer_s": 3.74, "mib_s": 273, "cpu_s": 3.78, "private_mb": 29, "peak_ws_mb": 126}
+{"client": "tc", "kind": "v1", "transport": "tcp", "round": 1, "done": true, "sha_ok": true, "connect_s": 0.2, "transfer_s": 2.41, "mib_s": 425, "cpu_s": 3.2, "private_mb": 35, "peak_ws_mb": 128}
+{"client": "utorrent", "kind": "v1", "transport": "tcp", "round": 1, "done": true, "sha_ok": true, "connect_s": 2.27, "transfer_s": 6.0, "mib_s": 171, "cpu_s": 5.03, "private_mb": 21, "peak_ws_mb": 106}
+{"client": "utorrent", "kind": "v1", "transport": "tcp", "round": 2, "done": true, "sha_ok": true, "connect_s": 2.2, "transfer_s": 2.84, "mib_s": 361, "cpu_s": 4.69, "private_mb": 16, "peak_ws_mb": 68}
+{"client": "tc", "kind": "v1", "transport": "tcp", "round": 2, "done": true, "sha_ok": true, "connect_s": 0.26, "transfer_s": 3.42, "mib_s": 299, "cpu_s": 3.03, "private_mb": 28, "peak_ws_mb": 125}
+{"client": "utorrent", "kind": "v1", "transport": "both", "round": 0, "done": true, "sha_ok": true, "connect_s": 2.2, "transfer_s": 2.75, "mib_s": 372, "cpu_s": 4.84, "private_mb": 16, "peak_ws_mb": 69}
+{"client": "tc", "kind": "v1", "transport": "both", "round": 0, "done": false, "sha_ok": false, "connect_s": 0.21, "transfer_s": null, "mib_s": null, "cpu_s": 5.75, "private_mb": 18, "peak_ws_mb": 30}
+{"client": "utorrent", "kind": "hybrid", "transport": "tcp", "round": 0, "done": true, "sha_ok": true, "connect_s": 2.83, "transfer_s": 5.81, "mib_s": 176, "cpu_s": 6.22, "private_mb": 17, "peak_ws_mb": 52}
+{"client": "tc", "kind": "hybrid", "transport": "tcp", "round": 0, "done": true, "sha_ok": true, "connect_s": 0.27, "transfer_s": 6.85, "mib_s": 150, "cpu_s": 5.2, "private_mb": 31, "peak_ws_mb": 131}
+{"client": "utorrent", "kind": "v2", "transport": "tcp", "round": 0, "done": false, "sha_ok": false, "connect_s": null, "transfer_s": null, "mib_s": null, "cpu_s": 1.56, "private_mb": 13, "peak_ws_mb": 52}
+{"client": "tc", "kind": "v2", "transport": "tcp", "round": 0, "done": true, "sha_ok": true, "connect_s": 0.22, "transfer_s": 0.25, "mib_s": 253, "cpu_s": 0.33, "private_mb": 15, "peak_ws_mb": 27}

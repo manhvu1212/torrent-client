@@ -1,0 +1,227 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "torrent-core API",
+    "version": "1",
+    "description": "Local control API. Every call except this document needs the bearer token from DATA_DIR/api.json. Sizes are bytes, rates are bytes per second, times are Unix seconds."
+  },
+  "servers": [{ "url": "/api/v1" }],
+  "security": [{ "bearer": [] }],
+  "paths": {
+    "/openapi.json": { "get": { "summary": "This document", "security": [], "responses": { "200": { "description": "OK" } } } },
+    "/status": {
+      "get": { "summary": "Versions, totals and rates", "responses": { "200": { "$ref": "#/components/responses/Status" }, "401": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/events": {
+      "get": {
+        "summary": "WebSocket with live updates",
+        "description": "Send the token in the Authorization header, or as the first message: {\"token\": \"...\"}. The server sends one snapshot {type: \"snapshot\", status, torrents}, then every second {type: \"update\", status, changed, removed}. `changed` holds whole Torrent objects, `removed` holds ids.",
+        "responses": { "101": { "description": "Switching to WebSocket" } }
+      }
+    },
+    "/settings": {
+      "get": { "summary": "Read all settings", "responses": { "200": { "$ref": "#/components/responses/Settings" } } },
+      "patch": {
+        "summary": "Change some settings; they apply at once",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SettingsPatch" } } } },
+        "responses": { "200": { "$ref": "#/components/responses/Settings" }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/shutdown": { "post": { "summary": "Save everything and exit", "responses": { "202": { "description": "Stopping" } } } },
+    "/torrents": {
+      "get": {
+        "summary": "List all torrents",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Torrent" } } } } } }
+      },
+      "post": {
+        "summary": "Add a torrent or a magnet link",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NewTorrent" } } } },
+        "responses": {
+          "201": { "$ref": "#/components/responses/Torrent" },
+          "400": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/torrents/{id}": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }],
+      "get": { "summary": "One torrent, with its limits", "responses": { "200": { "$ref": "#/components/responses/Torrent" }, "404": { "$ref": "#/components/responses/Error" } } },
+      "patch": {
+        "summary": "Pause, resume, move, limit or reorder a torrent",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TorrentPatch" } } } },
+        "responses": { "200": { "$ref": "#/components/responses/Torrent" }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      },
+      "delete": {
+        "summary": "Remove a torrent",
+        "parameters": [{ "name": "delete_files", "in": "query", "schema": { "type": "boolean", "default": false }, "description": "Also delete the downloaded files. This cannot be undone." }],
+        "responses": { "204": { "description": "Removed" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/torrents/{id}/files": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }],
+      "get": {
+        "summary": "Files with progress and priority; empty until the metadata is known",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/File" } } } } } }
+      },
+      "patch": {
+        "summary": "Change file priorities",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object", "additionalProperties": false, "required": ["priorities"],
+            "properties": { "priorities": { "type": "object", "description": "File index to priority, for example {\"0\": 0, \"3\": 7}", "additionalProperties": { "$ref": "#/components/schemas/Priority" } } }
+          } } }
+        },
+        "responses": { "204": { "description": "Changed" }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/torrents/{id}/peers": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }],
+      "get": {
+        "summary": "Connected peers",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": {
+          "type": "object",
+          "properties": {
+            "address": { "type": "string" }, "client": { "type": "string" }, "progress": { "type": "number" },
+            "download_rate": { "type": "integer" }, "upload_rate": { "type": "integer" },
+            "downloaded": { "type": "integer" }, "uploaded": { "type": "integer" },
+            "transport": { "enum": ["tcp", "utp"] }, "encrypted": { "type": "boolean" }, "incoming": { "type": "boolean" }
+          }
+        } } } } } }
+      }
+    },
+    "/torrents/{id}/trackers": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }],
+      "get": {
+        "summary": "Trackers and their last answer",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": {
+          "type": "object",
+          "properties": {
+            "url": { "type": "string" }, "tier": { "type": "integer" },
+            "state": { "enum": ["waiting", "updating", "working", "error"] }, "message": { "type": "string" }
+          }
+        } } } } } }
+      }
+    },
+    "/torrents/{id}/recheck": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }],
+      "post": { "summary": "Check all data on the disk again", "responses": { "204": { "description": "Started" } } }
+    },
+    "/torrents/{id}/reannounce": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }],
+      "post": { "summary": "Ask the trackers for peers now", "responses": { "204": { "description": "Started" } } }
+    }
+  },
+  "components": {
+    "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer" } },
+    "parameters": { "id": { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" }, "description": "Stays the same across restarts and is never used again" } },
+    "responses": {
+      "Error": { "description": "The request failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Status": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Status" } } } },
+      "Settings": { "description": "All settings", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Settings" } } } },
+      "Torrent": { "description": "The torrent", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Torrent" } } } }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object", "required": ["error"],
+        "properties": { "error": { "type": "object", "required": ["code", "message"], "properties": { "code": { "type": "string" }, "message": { "type": "string" } } } }
+      },
+      "Status": {
+        "type": "object",
+        "properties": {
+          "version": { "type": "string" }, "libtorrent": { "type": "string" }, "torrents": { "type": "integer" },
+          "download_rate": { "type": "integer" }, "upload_rate": { "type": "integer" }, "dht_nodes": { "type": "integer" },
+          "listen_port": { "type": "integer", "description": "0 while no port is open for peers" }
+        }
+      },
+      "Priority": { "type": "integer", "minimum": 0, "maximum": 7, "description": "0 = do not download, 4 = normal, 7 = first" },
+      "File": {
+        "type": "object",
+        "properties": { "index": { "type": "integer" }, "path": { "type": "string" }, "size": { "type": "integer" }, "done": { "type": "integer" }, "priority": { "$ref": "#/components/schemas/Priority" } }
+      },
+      "NewTorrent": {
+        "type": "object", "additionalProperties": false,
+        "description": "Exactly one of `magnet` and `torrent`",
+        "properties": {
+          "magnet": { "type": "string" },
+          "torrent": { "type": "string", "contentEncoding": "base64", "description": "The .torrent file" },
+          "save_path": { "type": "string", "description": "Absolute; default is the setting download_dir" },
+          "paused": { "type": "boolean", "default": false },
+          "sequential": { "type": "boolean", "default": false },
+          "file_priorities": { "type": "array", "items": { "$ref": "#/components/schemas/Priority" } }
+        }
+      },
+      "TorrentPatch": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "paused": { "type": "boolean", "description": "false also clears an error" },
+          "sequential": { "type": "boolean" },
+          "download_limit": { "type": "integer", "minimum": 0, "description": "0 = unlimited" },
+          "upload_limit": { "type": "integer", "minimum": 0 },
+          "queue": { "enum": ["top", "up", "down", "bottom"] },
+          "save_path": { "type": "string", "description": "Moves the files there; absolute" }
+        }
+      },
+      "Torrent": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "name": { "type": "string" },
+          "state": { "enum": ["checking", "metadata", "downloading", "finished", "seeding", "queued", "paused", "error"], "description": "finished = all wanted files, but not the whole torrent" },
+          "error": { "type": ["string", "null"] },
+          "info_hash_v1": { "type": ["string", "null"] },
+          "info_hash_v2": { "type": ["string", "null"] },
+          "save_path": { "type": "string" },
+          "has_metadata": { "type": "boolean" },
+          "progress": { "type": "number", "minimum": 0, "maximum": 1 },
+          "size": { "type": "integer", "description": "Wanted bytes" },
+          "done": { "type": "integer" },
+          "downloaded": { "type": "integer" },
+          "uploaded": { "type": "integer" },
+          "download_rate": { "type": "integer" },
+          "upload_rate": { "type": "integer" },
+          "eta": { "type": ["integer", "null"], "description": "Seconds" },
+          "peers": { "type": "integer" },
+          "seeds": { "type": "integer" },
+          "queue_position": { "type": "integer", "description": "-1 when not downloading" },
+          "sequential": { "type": "boolean" },
+          "added_at": { "type": "integer" },
+          "completed_at": { "type": ["integer", "null"] },
+          "download_limit": { "type": "integer", "description": "Only when reading one torrent" },
+          "upload_limit": { "type": "integer", "description": "Only when reading one torrent" }
+        }
+      },
+      "SettingsPatch": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "download_dir": { "type": "string" },
+          "listen_address": { "type": "string", "description": "Use only this local IP address for all peer traffic; empty = all" },
+          "listen_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "download_rate_limit": { "type": "integer", "minimum": 0, "description": "0 = unlimited" },
+          "upload_rate_limit": { "type": "integer", "minimum": 0 },
+          "active_downloads": { "type": "integer", "minimum": -1, "description": "-1 = unlimited" },
+          "active_seeds": { "type": "integer", "minimum": -1 },
+          "active_limit": { "type": "integer", "minimum": -1 },
+          "max_connections": { "type": "integer", "minimum": 2 },
+          "dht": { "type": "boolean" },
+          "lsd": { "type": "boolean", "description": "Find peers in the local network" },
+          "pex": { "type": "boolean" },
+          "utp": { "type": "boolean" },
+          "port_forwarding": { "type": "boolean", "description": "UPnP and NAT-PMP" },
+          "encryption": { "enum": ["preferred", "required", "disabled"] },
+          "proxy_type": { "enum": ["none", "socks5", "http"] },
+          "proxy_host": { "type": "string" },
+          "proxy_port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+          "proxy_username": { "type": "string" },
+          "proxy_password": { "type": "string", "writeOnly": true, "description": "Stored unencrypted in DATA_DIR/core.db" },
+          "proxy_peers": { "type": "boolean", "description": "Also connect to peers through the proxy" }
+        }
+      },
+      "Settings": {
+        "type": "object",
+        "description": "The fields of SettingsPatch without proxy_password, plus proxy_password_set",
+        "properties": { "proxy_password_set": { "type": "boolean", "readOnly": true } }
+      }
+    }
+  }
+}

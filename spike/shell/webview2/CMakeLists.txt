@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.20)
+project(shell_webview2 CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include(FetchContent)
+# The WebView2 SDK is only published as a NuGet package, which is a zip file.
+set(WEBVIEW2_VERSION "1.0.4402.50" CACHE STRING "Microsoft.Web.WebView2 package version")
+FetchContent_Declare(webview2 URL "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/${WEBVIEW2_VERSION}" DOWNLOAD_NAME webview2.zip)
+FetchContent_MakeAvailable(webview2)
+add_executable(shell-webview2 WIN32 main.cpp)
+target_compile_definitions(shell-webview2 PRIVATE UNICODE _UNICODE)
+target_include_directories(shell-webview2 PRIVATE ${webview2_SOURCE_DIR}/build/native/include)
+target_link_libraries(shell-webview2 PRIVATE ${webview2_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib version shell32 ole32)

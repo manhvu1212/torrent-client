@@ -1,0 +1,71 @@
+diff --git a/include/libtorrent/aux_/utp_stream.hpp b/include/libtorrent/aux_/utp_stream.hpp
+index e498890..202c973 100644
+--- a/include/libtorrent/aux_/utp_stream.hpp
++++ b/include/libtorrent/aux_/utp_stream.hpp
+@@ -682,6 +682,7 @@ struct utp_socket_impl
+ 	void do_connect(tcp::endpoint const& ep);
+ 
+ 	std::size_t read_some(bool const clear_buffers, error_code& ec);
++	void maybe_send_window_update();
+ 	std::size_t write_some(bool const clear_buffers); // Warning: non-blocking
+ 	int receive_buffer_size() const { return m_receive_buffer_size; }
+ 
+@@ -873,6 +874,10 @@ private:
+ 	// max number of bytes to allocate for receive buffer
+ 	std::int32_t m_receive_buffer_capacity = 1024 * 1024;
+ 
++	// the receive window in the last packet we sent. Used to detect when the
++	// other end believes our receive buffer is full
++	std::int32_t m_last_adv_wnd = 1024 * 1024;
++
+ 	// this holds the 3 last delay measurements,
+ 	// these are the actual corrected delay measurements.
+ 	// the lowest of the 3 last ones is used in the congestion
+diff --git a/src/utp_stream.cpp b/src/utp_stream.cpp
+index c5d4068..2a21b17 100644
+--- a/src/utp_stream.cpp
++++ b/src/utp_stream.cpp
+@@ -504,7 +504,9 @@ void utp_stream::issue_read()
+ 
+ std::size_t utp_stream::read_some(bool const clear_buffers, error_code& ec)
+ {
+-	return m_impl->read_some(clear_buffers, ec);
++	std::size_t const ret = m_impl->read_some(clear_buffers, ec);
++	m_impl->maybe_send_window_update();
++	return ret;
+ }
+ 
+ // Warning: this is always non-blocking, it only tries to send
+@@ -590,9 +592,24 @@ void utp_socket_impl::issue_read()
+ 
+ 	error_code read_error;
+ 	m_read += int(read_some(false, read_error));
++	maybe_send_window_update();
+ 	maybe_trigger_receive_callback(read_error);
+ }
+ 
++// If we closed the receive window, the other end stops sending, and with nothing
++// in flight it has no reason to contact us again. It can only learn that we have
++// drained the buffer if we tell it.
++void utp_socket_impl::maybe_send_window_update()
++{
++	if (state() != state_t::connected) return;
++	std::int32_t const wnd = m_receive_buffer_capacity - m_buffered_incoming_bytes
++		- m_receive_buffer_size;
++	if (m_last_adv_wnd >= m_receive_buffer_capacity / 4
++		|| wnd < m_receive_buffer_capacity / 2)
++		return;
++	send_pkt(pkt_ack);
++}
++
+ std::size_t utp_socket_impl::read_some(bool const clear_buffers, error_code& ec)
+ {
+ 	ec.clear();
+@@ -1753,6 +1770,7 @@ bool utp_socket_impl::send_pkt(int const flags)
+ 	h->wnd_size = static_cast<std::uint32_t>(std::max(
+ 		m_receive_buffer_capacity - m_buffered_incoming_bytes
+ 		- m_receive_buffer_size, 0));
++	m_last_adv_wnd = static_cast<std::int32_t>(h->wnd_size);
+ 	h->ack_nr = m_ack_nr;
+ 
+ 	// if this is a FIN packet, override the type
