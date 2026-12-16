@@ -6,6 +6,7 @@ tc (from spike/) creates the torrents and seeds them; bench/helper.py is the tra
 """
 import base64
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -54,8 +55,8 @@ def sha256(path) -> str:
 class Core:
     """One torrent-core process on its own data directory."""
 
-    def __init__(self, data: pathlib.Path, settings=None):
-        self.data = data
+    def __init__(self, data: pathlib.Path, settings=None, arguments=()):
+        self.data, self.arguments = data, arguments
         data.mkdir(exist_ok=True)
         (data / "settings.json").write_text(json.dumps({**SETTINGS, "listen_port": free_port(), **(settings or {})}))
         self.proc = None
@@ -65,7 +66,7 @@ class Core:
         (self.data / "api.json").unlink(missing_ok=True)
         self.log = open(self.data / "core.log", "a")
         self.proc = subprocess.Popen([CORE, "--data-dir", str(self.data), "--listen", "127.0.0.1:0",
-                                      "--settings", str(self.data / "settings.json")], stderr=self.log)
+                                      "--settings", str(self.data / "settings.json"), *self.arguments], stderr=self.log)
 
         def ready():
             if self.proc.poll() is not None:
@@ -208,8 +209,8 @@ class SwarmTest(unittest.TestCase):
             if c.proc.poll() is None:
                 c.kill()
 
-    def core(self, name=None, settings=None) -> Core:
-        c = Core(self.root / f"core-{name or self.id().split('.')[-1]}", settings)
+    def core(self, name=None, settings=None, arguments=()) -> Core:
+        c = Core(self.root / f"core-{name or self.id().split('.')[-1]}", settings, arguments)
         self.cores.append(c)
         return c
 
@@ -280,6 +281,44 @@ class SwarmTest(unittest.TestCase):
         self.assertEqual(c.ok("GET", "/settings")["upload_rate_limit"], 12345)
         self.assertEqual(c.token, token)
 
+    def test_inspect(self):
+        c = self.core()
+        i = c.ok("POST", "/inspect", {"torrent": self.torrents["multi"]["torrent"]})
+        self.assertEqual((i["name"], i["size"], len(i["files"]), i["duplicate"]), ("multi", 20 * MB, 3, False))
+        i = c.ok("POST", "/inspect", {"magnet": self.torrents["v1"]["magnet"]})
+        self.assertEqual((i["size"], i["files"], i["duplicate"]), (None, [], False))
+        c.ok("POST", "/torrents", {"torrent": self.torrents["v1"]["torrent"], "paused": True})
+        self.assertTrue(c.ok("POST", "/inspect", {"magnet": self.torrents["v1"]["magnet"]})["duplicate"])
+        self.assertEqual(c.call("POST", "/inspect", {"magnet": "x"})[0], 400)
+
+    def test_web_root(self):
+        web = self.root / "web"
+        (web / "assets").mkdir(parents=True)
+        (web / "index.html").write_text("<p>hello")
+        (web / "assets/a-1.js").write_text("1")
+        (web / "secret.txt").write_text("no")
+        (self.root / "outside.html").write_text("no")
+        # On Windows in the form that the desktop shell passes.
+        c = self.core(arguments=("--web-root", ("\\\\?\\" if os.name == "nt" else "") + str(web.resolve())))
+
+        def fetch(target):  # http.client sends the path as it is
+            link = http.client.HTTPConnection(c.url.removeprefix("http://"))
+            link.request("GET", target)
+            r = link.getresponse()
+            result = r.status, r.read(), r.headers
+            link.close()
+            return result
+        status, body, headers = fetch("/")
+        self.assertEqual((status, body, headers["Content-Type"]), (200, b"<p>hello", "text/html; charset=utf-8"))
+        self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
+        self.assertIn("immutable", fetch("/assets/a-1.js")[2]["Cache-Control"])
+        for target in ("/../outside.html", "/..%2foutside.html", "/assets/../../outside.html", "/..\\outside.html", "/secret.txt",
+                       "/assets", "/nothing.js", "//index.html:x", "/" + str(self.root / "outside.html").replace("\\", "/"),
+                       "/" + (self.root / "outside.html").as_posix().removeprefix(self.root.drive), "/assets//a-1.js"):
+            with self.subTest(target=target):
+                self.assertEqual(fetch(target)[0], 404)
+        self.assertEqual(fetch("/api/v1/status")[0], 401)
+
     def test_second_core_on_the_same_data_is_refused(self):
         c = self.core()
         r = subprocess.run([CORE, "--data-dir", str(c.data), "--listen", "127.0.0.1:0"], capture_output=True, text=True, timeout=20)
@@ -310,6 +349,8 @@ class SwarmTest(unittest.TestCase):
                     self.assertEqual(sha256(out / "single.bin"), sha256(self.src / "single.bin"))
                     self.assertEqual(c.call("POST", "/torrents", {source: self.torrents[key][source]})[0], 409)
                     self.assertEqual(c.ok("GET", f"/torrents/{tid}/trackers")[0]["state"], "working")
+                    pieces = c.ok("GET", f"/torrents/{tid}/pieces")
+                    self.assertEqual((pieces["count"], base64.b64decode(pieces["have"])), (64, b"\xff" * 8))
                     c.ok("DELETE", f"/torrents/{tid}?delete_files=true")
                     wait_for("files deleted", lambda: not (out / "single.bin").exists())
         self.assertEqual(c.ok("GET", "/torrents"), [])

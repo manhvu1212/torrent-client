@@ -1,4 +1,7 @@
 build/
 __pycache__/
+node_modules/
+dist/
 .env
 spike/shell/tauri/gen/
+desktop/gen/

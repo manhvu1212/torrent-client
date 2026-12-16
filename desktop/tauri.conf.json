@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Torrent Client",
+  "version": "0.1.0",
+  "identifier": "io.github.manhvu1212.torrentclient",
+  "build": { "frontendDist": "../ui/dist" },
+  "app": { "windows": [], "security": { "csp": null } },
+  "plugins": { "deep-link": { "desktop": { "schemes": ["magnet"] } } },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/128x128.png"],
+    "resources": { "../build/core/Release/torrent-core.exe": "torrent-core.exe", "../ui/dist": "ui" },
+    "fileAssociations": [{ "ext": ["torrent"], "name": "BitTorrent file", "mimeType": "application/x-bittorrent", "role": "Viewer" }],
+    "windows": {
+      "nsis": { "installMode": "currentUser", "languages": ["English", "Vietnamese"], "displayLanguageSelector": false, "installerHooks": "installer-hooks.nsh" },
+      "webviewInstallMode": { "type": "downloadBootstrapper" }
+    }
+  }
+}

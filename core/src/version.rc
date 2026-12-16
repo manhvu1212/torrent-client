@@ -1,0 +1,24 @@
+// What Windows shows for torrent-core.exe, for example when the firewall asks about it.
+#include <winver.h>
+1 ICON "../../desktop/icons/icon.ico"
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Torrent Client (download service)"
+      VALUE "FileVersion", "0.1.0"
+      VALUE "ProductName", "Torrent Client"
+      VALUE "ProductVersion", "0.1.0"
+      VALUE "OriginalFilename", "torrent-core.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

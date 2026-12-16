@@ -1,0 +1,236 @@
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { AddDialog } from './AddDialog'
+import { api, fileToSource, setToken, type Source, type Torrent } from './api'
+import { Details } from './Details'
+import { rate, t, type Key } from './i18n'
+import { Dialog, Icon } from './parts'
+import { SettingsDialog } from './SettingsDialog'
+import { inShell, onOpen, reveal } from './shell'
+import { connect, useLive } from './store'
+import { sortTorrents, TorrentTable, type Sort } from './TorrentTable'
+
+const filters: { key: Key; test: (x: Torrent) => boolean }[] = [
+  { key: 'all', test: () => true },
+  { key: 'downloading', test: x => ['downloading', 'metadata', 'checking'].includes(x.state) },
+  { key: 'completed', test: x => x.progress >= 1 && x.has_metadata },
+  { key: 'active', test: x => x.download_rate > 0 || x.upload_rate > 0 },
+  { key: 'queued', test: x => x.state === 'queued' },
+  { key: 'paused', test: x => x.state === 'paused' },
+  { key: 'error', test: x => x.state === 'error' },
+]
+
+const magnetOf = (x: Torrent) => 'magnet:?' + [
+  x.info_hash_v1 && `xt=urn:btih:${x.info_hash_v1}`, x.info_hash_v2 && `xt=urn:btmh:1220${x.info_hash_v2}`, `dn=${encodeURIComponent(x.name)}`,
+].filter(Boolean).join('&')
+
+/** At most `limit` requests at a time; the first error is thrown after all are done. */
+async function forEach(ids: number[], action: (id: number) => Promise<unknown>, limit = 8) {
+  let error: unknown, next = 0
+  await Promise.all(Array.from({ length: limit }, async () => {
+    while (next < ids.length) { try { await action(ids[next++]!) } catch (e) { error ??= e } }
+  }))
+  if (error) throw error
+}
+
+export function App() {
+  const live = useLive()
+  if (live.connection === 'unauthorized') return <TokenGate />
+  if (!live.status) return <main className="center faint">{t('connecting')}</main>
+  return <Main />
+}
+
+function TokenGate() {
+  const [value, setValue] = useState('')
+  const [tried, setTried] = useState(false)
+  return (
+    <main className="center">
+      <form className="gate" onSubmit={e => { e.preventDefault(); setToken(value.trim()); setTried(true); connect() }}>
+        <h1>{t('tokenTitle')}</h1>
+        <p>{t('tokenText')}</p>
+        <label>{t('token')}<input type="password" value={value} autoFocus onChange={e => setValue(e.target.value)} /></label>
+        {tried && <p className="bad" role="alert">{t('tokenWrong')}</p>}
+        <button className="primary" disabled={!value.trim()}>{t('connect')}</button>
+      </form>
+    </main>
+  )
+}
+
+function Main() {
+  const { torrents, status, connection } = useLive()
+  const [filter, setFilter] = useState<Key>('all')
+  const [search, setSearch] = useState('')
+  const [sort, setSort] = useState<Sort>({ key: 'added', descending: true })
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set())
+  const [adding, setAdding] = useState<Source[] | null>(null)
+  const [removing, setRemoving] = useState(false)
+  const [settings, setSettings] = useState(false)
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const [toast, setToast] = useState<{ text: string; bad: boolean } | null>(null)
+  const [dragging, setDragging] = useState(false)
+
+  const query = useDeferredValue(search.trim().toLowerCase())
+  const all = useMemo(() => [...torrents.values()], [torrents])
+  const counts = useMemo(() => Object.fromEntries(filters.map(f => [f.key, all.filter(f.test).length])), [all])
+  const list = useMemo(() => {
+    const test = filters.find(f => f.key === filter)!.test
+    return sortTorrents(all.filter(x => test(x) && (!query || x.name.toLowerCase().includes(query))), sort)
+  }, [all, filter, query, sort])
+  const selection = useMemo(() => new Set([...selected].filter(id => torrents.has(id))), [selected, torrents])
+  const chosen = useMemo(() => [...selection].map(id => torrents.get(id)!), [selection, torrents])
+  const first = chosen.length === 1 ? chosen[0]! : null
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(null), toast.bad ? 8000 : 2500)
+    return () => clearTimeout(timer)
+  }, [toast])
+
+  const act = useCallback(async (action: () => Promise<unknown>) => {
+    try { await action(); return true } catch (e) { setToast({ text: (e as Error).message, bad: true }); return false }
+  }, [])
+  const each = (action: (id: number) => Promise<unknown>) => act(() => forEach([...selection], action))
+  const pause = (paused: boolean) => each(id => api.patch(id, { paused }))
+  const canResume = chosen.some(x => x.state === 'paused' || x.state === 'error')
+  const canPause = chosen.some(x => x.state !== 'paused')
+
+  // Sources arrive from the shell, by drag and drop, and by pasting a magnet link anywhere.
+  const open = useCallback((sources: Source[]) => { if (sources.length) setAdding(now => [...(now ?? []), ...sources]) }, [])
+  useEffect(() => onOpen(open), [open])
+  useEffect(() => {
+    const paste = (e: ClipboardEvent) => {
+      if ((e.target as Element).closest?.('input, textarea, dialog')) return
+      const links = (e.clipboardData?.getData('text') ?? '').split(/\n|\s+(?=magnet:)/).map(x => x.trim()).filter(x => x.startsWith('magnet:'))
+      open(links.map(magnet => ({ magnet })))
+    }
+    document.addEventListener('paste', paste)
+    return () => document.removeEventListener('paste', paste)
+  }, [open])
+  const depth = useRef(0)
+  const drop = {
+    onDragEnter: (e: React.DragEvent) => { e.preventDefault(); if (++depth.current === 1) setDragging(true) },
+    onDragOver: (e: React.DragEvent) => e.preventDefault(),
+    onDragLeave: () => { if (--depth.current === 0) setDragging(false) },
+    onDrop: async (e: React.DragEvent) => {
+      e.preventDefault()
+      depth.current = 0
+      setDragging(false)
+      const text = e.dataTransfer.getData('text')
+      if (text.startsWith('magnet:')) return open([{ magnet: text }])
+      open(await Promise.all([...e.dataTransfer.files].filter(f => f.name.toLowerCase().endsWith('.torrent')).map(fileToSource)))
+    },
+  }
+
+  const menuItems: ([string, () => void] | null)[] = [
+    canResume ? [t('resume'), () => void pause(false)] : null,
+    canPause ? [t('pause'), () => void pause(true)] : null,
+    inShell && first ? [t('openFolder'), () => reveal(`${first.save_path}/${first.has_metadata ? first.name : ''}`)] : null,
+    first ? [t('copyMagnet'), () => void navigator.clipboard.writeText(magnetOf(first)).then(() => setToast({ text: t('copied'), bad: false }))] : null,
+    [t('queueTop'), () => void each(id => api.patch(id, { queue: 'top' }))],
+    [t('queueBottom'), () => void each(id => api.patch(id, { queue: 'bottom' }))],
+    [t('reannounce'), () => void each(api.reannounce)],
+    [t('recheck'), () => void each(api.recheck)],
+    [t('remove'), () => setRemoving(true)],
+  ]
+
+  return (
+    <div className="app" {...drop}>
+      <header className="toolbar">
+        <button className="primary" onClick={() => setAdding([])}><Icon name="add" />{t('add')}</button>
+        <button disabled={!canResume} onClick={() => void pause(false)}><Icon name="resume" />{t('resume')}</button>
+        <button disabled={!canPause} onClick={() => void pause(true)}><Icon name="pause" />{t('pause')}</button>
+        <button disabled={!selection.size} onClick={() => setRemoving(true)}><Icon name="remove" />{t('remove')}</button>
+        <label className="search"><Icon name="search" />
+          <input type="search" value={search} placeholder={t('search')} aria-label={t('search')} onChange={e => setSearch(e.target.value)} />
+        </label>
+        <button className="quiet" onClick={() => setSettings(true)} aria-label={t('settings')} title={t('settings')}><Icon name="settings" /></button>
+      </header>
+
+      <nav aria-label={t('status')}>
+        {filters.map(f => (
+          <button key={f.key} aria-current={filter === f.key} onClick={() => { setFilter(f.key); setSelected(new Set()) }}>
+            <span>{t(f.key)}</span><span className="count">{counts[f.key] || ''}</span>
+          </button>
+        ))}
+      </nav>
+
+      <main>
+        {list.length > 0
+          ? <TorrentTable list={list} selection={selection} onSelect={setSelected} sort={sort} onSort={setSort}
+              onMenu={(x, y) => setMenu({ x, y })} onRemove={() => setRemoving(true)} onToggle={() => void pause(!canResume)} />
+          : <div className="center empty">{all.length
+              ? <p className="faint">{t('noMatch')}</p>
+              : <><h1>{t('emptyTitle')}</h1><p className="faint">{t('emptyText')}</p></>}
+            </div>}
+        {first && <Details torrent={first} act={act} />}
+      </main>
+
+      <footer className="statusbar">
+        {connection === 'open'
+          ? <>
+              <span className="rate"><Icon name="down" />{rate(status!.download_rate) || '0 B/s'}</span>
+              <span className="rate"><Icon name="up" />{rate(status!.upload_rate) || '0 B/s'}</span>
+              {selection.size > 1 && <span>{t('torrentsSelected', { n: selection.size })}</span>}
+              <span className="spacer" />
+              <span className="faint">{t('dhtNodes', { n: status!.dht_nodes })}</span>
+              <span className={status!.listen_port ? 'faint' : 'bad'}>{status!.listen_port ? t('port', { n: status!.listen_port }) : t('portClosed')}</span>
+            </>
+          : <span className="bad" role="status">{t('connecting')}</span>}
+      </footer>
+
+      {menu && <>
+        <div className="menu-back" onMouseDown={() => setMenu(null)} onContextMenu={e => { e.preventDefault(); setMenu(null) }} />
+        <Menu at={menu} items={menuItems.filter(i => i !== null)} onClose={() => setMenu(null)} />
+      </>}
+      {dragging && <div className="drop-target">{t('emptyText')}</div>}
+      {toast && <div className={`toast ${toast.bad ? 'bad' : ''}`} role="status">{toast.text}</div>}
+      {adding && <AddDialog key={adding.length} initial={adding} onClose={() => setAdding(null)} />}
+      {settings && <SettingsDialog onClose={() => setSettings(false)} />}
+      {removing && selection.size > 0 && (
+        <RemoveDialog torrents={chosen} onClose={() => setRemoving(false)}
+          onRemove={files => { setRemoving(false); void each(id => api.remove(id, files)) }} />
+      )}
+    </div>
+  )
+}
+
+function Menu({ at, items, onClose }: { at: { x: number; y: number }; items: [string, () => void][]; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [place, setPlace] = useState(at)
+  useEffect(() => {
+    const r = ref.current!.getBoundingClientRect()
+    setPlace({ x: Math.min(at.x, innerWidth - r.width - 8), y: Math.min(at.y, innerHeight - r.height - 8) })
+    ref.current!.querySelector('button')?.focus()
+  }, [at])
+  return (
+    <div ref={ref} className="menu" role="menu" style={{ left: place.x, top: place.y }}
+      onKeyDown={e => {
+        if (e.key === 'Escape') return onClose()
+        const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
+        if (!step) return
+        e.preventDefault()
+        const all = [...ref.current!.querySelectorAll('button')], now = all.indexOf(document.activeElement as HTMLButtonElement)
+        all[(now + step + all.length) % all.length]!.focus()
+      }}>
+      {items.map(([text, action]) => <button key={text} role="menuitem" onClick={() => { onClose(); action() }}>{text}</button>)}
+    </div>
+  )
+}
+
+function RemoveDialog({ torrents, onClose, onRemove }: { torrents: Torrent[]; onClose: () => void; onRemove: (files: boolean) => void }) {
+  const [files, setFiles] = useState(false)
+  return (
+    <Dialog title={t('removeTitle', { n: torrents.length })} onClose={onClose}>
+      <form onSubmit={e => { e.preventDefault(); onRemove(files) }}>
+        <div className="dialog-body">
+          <ul className="sources">{torrents.slice(0, 5).map(x => <li key={x.id}><span className="path">{x.name}</span></li>)}{torrents.length > 5 && <li>…</li>}</ul>
+          <label className="check"><input type="checkbox" checked={files} onChange={e => setFiles(e.target.checked)} />{t('removeFiles')}</label>
+          <p className={files ? 'bad' : 'faint'}>{t(files ? 'removeWarning' : 'keepFiles')}</p>
+        </div>
+        <footer>
+          <button type="button" data-autofocus onClick={onClose}>{t('cancel')}</button>
+          <button className="danger">{t('remove')}</button>
+        </footer>
+      </form>
+    </Dialog>
+  )
+}

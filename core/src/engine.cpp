@@ -54,6 +54,19 @@ std::string decode_base64(std::string_view in)
 	return out;
 }
 
+std::string encode_base64(std::string const& in)
+{
+	static char const digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	for (std::size_t i = 0; i < in.size(); i += 3)
+	{
+		std::uint32_t v = 0;
+		for (std::size_t k = 0; k < 3; ++k) v = (v << 8) | (i + k < in.size() ? static_cast<unsigned char>(in[i + k]) : 0u);
+		for (std::size_t k = 0; k < 4; ++k) out.push_back(i + k <= in.size() ? digits[(v >> (18 - 6 * k)) & 63] : '=');
+	}
+	return out;
+}
+
 std::string text(json::object const& o, char const* key)
 {
 	if (!o.at(key).is_string()) throw api_error(400, "invalid_request", std::string(key) + " must be a string");
@@ -87,6 +100,18 @@ std::string absolute_path(json::object const& o, char const* key)
 	if (!std::filesystem::path(p).is_absolute())
 		throw api_error(400, "invalid_request", std::string(key) + " must be an absolute path");
 	return p;
+}
+
+lt::add_torrent_params parse_source(json::object const& r)
+{
+	bool const magnet = r.contains("magnet");
+	if (magnet == r.contains("torrent"))
+		throw api_error(400, "invalid_request", "give either \"magnet\" or \"torrent\"");
+	lt::error_code ec;
+	lt::add_torrent_params atp = magnet ? lt::parse_magnet_uri(text(r, "magnet"), ec)
+		: lt::load_torrent_buffer(decode_base64(text(r, "torrent")), ec, {});
+	if (ec) throw api_error(400, magnet ? "invalid_magnet" : "invalid_torrent", ec.message());
+	return atp;
 }
 
 char const* state_name(lt::torrent_status const& s)
@@ -477,19 +502,35 @@ json::object engine::get(std::int64_t id)
 	return o;
 }
 
+json::object engine::inspect(json::object const& r)
+{
+	only_keys(r, {"magnet", "torrent"});
+	lt::add_torrent_params const atp = parse_source(r);
+	lt::info_hash_t const ih = atp.ti ? atp.ti->info_hashes() : atp.info_hashes;
+	json::object o;
+	o["name"] = atp.ti ? atp.ti->name() : atp.name;
+	o["duplicate"] = m_session->find_torrent(ih.get_best()).is_valid();
+	json::array files;
+	std::int64_t size = 0;
+	if (atp.ti)
+	{
+		auto const& fs = atp.ti->layout();
+		for (auto const i : fs.file_range())
+		{
+			if (fs.pad_file_at(i)) continue;
+			size += fs.file_size(i);
+			files.push_back(json::object{{"index", static_cast<int>(i)}, {"path", fs.file_path(i)}, {"size", fs.file_size(i)}});
+		}
+	}
+	o["size"] = atp.ti ? json::value(size) : json::value(nullptr); // a magnet link does not say
+	o["files"] = std::move(files);
+	return o;
+}
+
 json::object engine::add(json::object const& r)
 {
 	only_keys(r, {"magnet", "torrent", "save_path", "paused", "sequential", "file_priorities"});
-	bool const magnet = r.contains("magnet");
-	if (magnet == r.contains("torrent"))
-		throw api_error(400, "invalid_request", "give either \"magnet\" or \"torrent\"");
-
-	lt::error_code ec;
-	lt::add_torrent_params atp;
-	if (magnet) atp = lt::parse_magnet_uri(text(r, "magnet"), ec);
-	else atp = lt::load_torrent_buffer(decode_base64(text(r, "torrent")), ec, {});
-	if (ec) throw api_error(400, magnet ? "invalid_magnet" : "invalid_torrent", ec.message());
-
+	lt::add_torrent_params atp = parse_source(r);
 	{
 		std::lock_guard const lock(m_settings_mutex);
 		atp.save_path = r.contains("save_path") ? absolute_path(r, "save_path") : m_settings.download_dir();
@@ -513,6 +554,7 @@ json::object engine::add(json::object const& r)
 	// The row comes first: a torrent that runs but is not stored would be lost at the next start.
 	std::int64_t const id = m_db.insert_torrent(lt::write_resume_data_buf(atp));
 	atp.userdata = to_userdata(id);
+	lt::error_code ec;
 	lt::torrent_handle const h = m_session->add_torrent(std::move(atp), ec);
 	if (ec)
 	{
@@ -638,6 +680,21 @@ void engine::patch_files(std::int64_t id, json::object const& r)
 		all[index] = lt::download_priority_t(std::uint8_t(integer(kv.value(), "priority", 0, 7)));
 	}
 	h.prioritize_files(all);
+}
+
+json::object engine::pieces(std::int64_t id)
+{
+	auto const h = find(id).handle;
+	auto const ti = h.torrent_file();
+	json::object o;
+	o["count"] = ti ? ti->num_pieces() : 0;
+	o["piece_size"] = ti ? ti->piece_length() : 0;
+	auto const st = h.status(lt::torrent_handle::query_pieces);
+	std::string bits;
+	if (ti && !st.pieces.empty()) bits.assign(st.pieces.data(), std::size_t(st.pieces.num_bytes()));
+	else if (ti && st.is_seeding) bits.assign(std::size_t(ti->num_pieces() + 7) / 8, '\xff');
+	o["have"] = encode_base64(bits);
+	return o;
 }
 
 json::array engine::peers(std::int64_t id)

@@ -28,6 +28,26 @@
       }
     },
     "/shutdown": { "post": { "summary": "Save everything and exit", "responses": { "202": { "description": "Stopping" } } } },
+    "/inspect": {
+      "post": {
+        "summary": "What a torrent file or magnet link holds, without adding it",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "additionalProperties": false, "description": "Exactly one of the two",
+          "properties": { "magnet": { "type": "string" }, "torrent": { "type": "string", "contentEncoding": "base64" } }
+        } } } },
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" }, "duplicate": { "type": "boolean" },
+              "size": { "type": ["integer", "null"], "description": "null for a magnet link" },
+              "files": { "type": "array", "items": { "type": "object", "properties": { "index": { "type": "integer" }, "path": { "type": "string" }, "size": { "type": "integer" } } } }
+            }
+          } } } },
+          "400": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/torrents": {
       "get": {
         "summary": "List all torrents",
@@ -73,6 +93,19 @@
           } } }
         },
         "responses": { "204": { "description": "Changed" }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/torrents/{id}/pieces": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }],
+      "get": {
+        "summary": "Which pieces are complete",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "count": { "type": "integer" }, "piece_size": { "type": "integer" },
+            "have": { "type": "string", "contentEncoding": "base64", "description": "One bit per piece, the highest bit of a byte first; empty when nothing is known" }
+          }
+        } } } } }
       }
     },
     "/torrents/{id}/peers": {

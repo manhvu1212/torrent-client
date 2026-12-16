@@ -1,0 +1,364 @@
+//! The desktop shell: starts torrent-core, shows its user interface in a window, and keeps an icon in the tray.
+//!
+//! The window only exists while it is open. Closing it frees the memory of the web view; downloads go on in the core.
+//! The page is ordinary web content from 127.0.0.1 without access to Tauri. What it needs from the shell it asks for
+//! by navigating to a tcshell: address (see ui/src/shell.ts); the shell answers by calling window.shell.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod core;
+
+use serde_json::json;
+use std::{
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    webview::PageLoadEvent,
+    AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+struct State {
+    paths: core::Paths,
+    api: Mutex<core::Api>,
+    /// Torrents and links from the command line that the page has not received yet.
+    pending: Mutex<Vec<serde_json::Value>>,
+    page_ready: AtomicBool,
+    quitting: AtomicBool,
+}
+
+const IDENTIFIER: &str = "io.github.manhvu1212.torrentclient"; // as in tauri.conf.json
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--quit") {
+        // For the installer. The shell ends by itself when its core has stopped.
+        if let Some(dir) = data_dir() {
+            core::stop(&dir);
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        return;
+    }
+    tauri::Builder::default()
+        // Must be the first plugin. A second start hands its arguments to the first one and ends.
+        .plugin(tauri_plugin_single_instance::init(|app, args, directory| {
+            take_arguments(app, &args[1..], Path::new(&directory));
+            show_window(app);
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let app = app.handle();
+            let paths = paths(app)?;
+            let (api, child) = match core::start(&paths) {
+                Ok(started) => started,
+                Err(e) => {
+                    app.dialog().message(e.to_string()).title("Torrent Client").kind(MessageDialogKind::Error).blocking_show();
+                    std::process::exit(1);
+                }
+            };
+            app.manage(State {
+                paths,
+                api: Mutex::new(api),
+                pending: Mutex::default(),
+                page_ready: AtomicBool::new(false),
+                quitting: AtomicBool::new(false),
+            });
+            if let Some(child) = child {
+                watch(app.clone(), child);
+            }
+            build_tray(app)?;
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            take_arguments(app, &args, &std::env::current_dir().unwrap_or_default());
+            // --hidden is for starting together with Windows.
+            if !args.iter().any(|a| a == "--hidden") {
+                show_window(app);
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("cannot start the application")
+        .run(|_, event| {
+            // Closing the last window is not the end: the tray icon stays. app.exit() comes with a code.
+            if let RunEvent::ExitRequested { code: None, api, .. } = event {
+                api.prevent_exit();
+            }
+        });
+}
+
+fn data_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("TC_DATA_DIR") {
+        return Some(d.into());
+    }
+    let base = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?
+    };
+    Some(base.join(IDENTIFIER))
+}
+
+fn paths(app: &AppHandle) -> tauri::Result<core::Paths> {
+    let resources = app.path().resource_dir()?;
+    let data_dir = data_dir().ok_or(tauri::Error::UnknownPath)?;
+    Ok(core::Paths {
+        program: resources.join(if cfg!(windows) { "torrent-core.exe" } else { "torrent-core" }),
+        web_root: resources.join("ui"),
+        download_dir: app.path().download_dir().unwrap_or_else(|_| data_dir.join("downloads")),
+        data_dir,
+    })
+}
+
+/// Starts the core again when it ends on its own. Its state is on the disk, so nothing is lost.
+fn watch(app: AppHandle, mut child: Child) {
+    std::thread::spawn(move || {
+        let mut crashes: Vec<Instant> = Vec::new();
+        loop {
+            let ended = child.wait();
+            let state = app.state::<State>();
+            if state.quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            if ended.is_ok_and(|status| status.success()) {
+                // It was told to stop, for example because Windows is shutting down.
+                app.exit(0);
+                return;
+            }
+            crashes.retain(|t| t.elapsed() < Duration::from_secs(300));
+            crashes.push(Instant::now());
+            let restarted = if crashes.len() > 3 { None } else { core::start(&state.paths).ok() };
+            let Some((api, Some(next))) = restarted else {
+                app.dialog()
+                    .message(format!("torrent-core keeps stopping. Its log is in {}", state.paths.data_dir.display()))
+                    .title("Torrent Client")
+                    .kind(MessageDialogKind::Error)
+                    .blocking_show();
+                app.exit(1);
+                return;
+            };
+            child = next;
+            *state.api.lock().unwrap() = api;
+            if let Some(w) = app.get_webview_window("main") {
+                state.page_ready.store(false, Ordering::SeqCst);
+                let _ = w.navigate(page_url(&state)); // the port and perhaps the token are new
+            }
+        }
+    });
+}
+
+fn page_url(state: &State) -> Url {
+    let api = state.api.lock().unwrap();
+    // The query is ignored; it makes the address differ, so that navigate() loads the page again.
+    format!("{}/?{}#token={}&shell=1", api.url, std::process::id(), api.token).parse().expect("valid URL")
+}
+
+fn show_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let state = app.state::<State>();
+    state.page_ready.store(false, Ordering::SeqCst);
+    let url = page_url(&state);
+    let origin = url.origin();
+    let handle = app.clone();
+    let result = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+        .title("Torrent Client")
+        .inner_size(1180.0, 720.0)
+        .min_inner_size(520.0, 360.0)
+        .disable_drag_drop_handler() // the page handles dropped files itself
+        .on_navigation(move |target| {
+            if target.scheme() == "tcshell" {
+                serve_page(&handle, target);
+                return false;
+            }
+            // The window shows the user interface and nothing else.
+            target.origin() == origin || target.origin() == page_url(&handle.state::<State>()).origin()
+        })
+        .on_page_load(|window, load| {
+            if load.event() == PageLoadEvent::Finished {
+                let state = window.state::<State>();
+                state.page_ready.store(true, Ordering::SeqCst);
+                deliver(&window, &state);
+            }
+        })
+        .build();
+    if let Err(e) = result {
+        app.dialog().message(e.to_string()).title("Torrent Client").kind(MessageDialogKind::Error).show(|_| {});
+        return;
+    }
+    // A damaged WebView2 installation does not report an error, it only leaves the window empty.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(30));
+        if app.get_webview_window("main").is_some() && !app.state::<State>().page_ready.load(Ordering::SeqCst) {
+            app.dialog()
+                .message("The window stays empty because Microsoft Edge WebView2 does not start. Repair \"Microsoft Edge WebView2 Runtime\" in the Windows settings under Installed apps. Downloads are running.")
+                .title("Torrent Client")
+                .kind(MessageDialogKind::Warning)
+                .show(|_| {});
+        }
+    });
+}
+
+/// A request of the page: tcshell:<command>?<argument>
+fn serve_page(app: &AppHandle, request: &Url) {
+    let argument = percent_decode(request.query().unwrap_or_default());
+    match request.path() {
+        "reveal" => reveal(Path::new(&argument)),
+        "pick-folder" => {
+            let app = app.clone();
+            let mut dialog = app.dialog().file();
+            if Path::new(&argument).is_dir() {
+                dialog = dialog.set_directory(&argument);
+            }
+            if let Some(w) = app.get_webview_window("main") {
+                dialog = dialog.set_parent(&w);
+            }
+            dialog.pick_folder(move |folder| {
+                let path = folder.and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned());
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.eval(format!("window.shell.folder({})", json!(path)));
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let (bytes, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
+    while i < bytes.len() {
+        let code = (bytes[i] == b'%').then(|| s.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(code.unwrap_or(bytes[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Shows a file or folder in the file manager. It is only shown, never opened or started.
+fn reveal(path: &Path) {
+    // The name may not exist yet; then show the folder it will be in.
+    let Some(existing) = path.ancestors().find(|p| p.exists()) else { return };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let name = existing.to_string_lossy().replace('/', "\\");
+        let name = name.trim_end_matches('\\');
+        // explorer.exe has its own rules for quotes, so the argument is passed as it is. A path cannot contain quotes.
+        let _ = Command::new("explorer.exe").raw_arg(format!("/select,\"{name}\"")).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let folder = if existing.is_dir() { existing } else { existing.parent().unwrap_or(existing) };
+        let _ = Command::new("xdg-open").arg(folder).spawn();
+    }
+}
+
+/// Magnet links and .torrent files: from the command line, or from Windows when the user opens one.
+fn take_arguments(app: &AppHandle, args: &[String], directory: &Path) {
+    let state = app.state::<State>();
+    for a in args {
+        if a.to_lowercase().starts_with("magnet:") {
+            state.pending.lock().unwrap().push(json!({ "magnet": a }));
+        } else if a.to_lowercase().ends_with(".torrent") {
+            let path = directory.join(a);
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            match std::fs::read(&path) {
+                Ok(bytes) => state.pending.lock().unwrap().push(json!({ "torrent": base64(&bytes), "name": name })),
+                Err(e) => app.dialog().message(format!("{}\n{e}", path.display())).title("Torrent Client").kind(MessageDialogKind::Error).show(|_| {}),
+            }
+        }
+    }
+    if state.page_ready.load(Ordering::SeqCst) {
+        if let Some(w) = app.get_webview_window("main") {
+            deliver(&w, &state);
+        }
+    }
+}
+
+fn deliver(window: &WebviewWindow, state: &State) {
+    let sources = std::mem::take(&mut *state.pending.lock().unwrap());
+    if !sources.is_empty() {
+        let _ = window.eval(format!("window.shell.open({})", json!(sources)));
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let v = (0..3).fold(0u32, |v, i| v << 8 | u32::from(*chunk.get(i).unwrap_or(&0)));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { DIGITS[(v >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let vietnamese = sys_locale::get_locale().is_some_and(|l| l.to_lowercase().starts_with("vi"));
+    let (open, quit) = if vietnamese { ("Mở", "Thoát") } else { ("Open", "Quit") };
+    let open = MenuItem::with_id(app, "open", open, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
+    TrayIconBuilder::with_id("main")
+        .icon(app.default_window_icon().expect("the bundle has an icon").clone())
+        .tooltip("Torrent Client")
+        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_window(app),
+            "quit" => leave(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn leave(app: &AppHandle) {
+    let state = app.state::<State>();
+    if state.quitting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.close();
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        core::stop(&app.state::<State>().paths.data_dir);
+        app.exit(0);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_known_values() {
+        for (text, code) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64(text.as_bytes()), code);
+        }
+        assert_eq!(base64(&[0xff, 0xfe, 0xfd]), "//79");
+    }
+
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(percent_decode("C%3A%5CPhim%20%C4%91%E1%BB%8F"), "C:\\Phim đỏ");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz%é"), "%zz%é");
+    }
+}

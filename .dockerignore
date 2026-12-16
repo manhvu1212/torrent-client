@@ -1,4 +1,6 @@
 .git
 build
 bench/results
+**/node_modules
+**/dist
 **/__pycache__

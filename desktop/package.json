@@ -1,0 +1,10 @@
+{
+  "name": "torrent-desktop",
+  "private": true,
+  "scripts": {
+    "build": "npm --prefix ../ui run build && tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

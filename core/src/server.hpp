@@ -5,6 +5,7 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 
+#include <filesystem>
 #include <functional>
 #include <string>
 
@@ -12,6 +13,7 @@ struct server_options
 {
 	boost::asio::ip::tcp::endpoint listen;
 	std::string token;
+	std::filesystem::path web_root; // the user interface, served at /; empty = none
 	std::function<void()> shutdown; // called after POST /api/v1/shutdown has been answered
 };
 

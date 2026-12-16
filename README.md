@@ -1,11 +1,14 @@
 # torrent-client (working title)
 
-A BitTorrent client built on [libtorrent](https://github.com/arvidn/libtorrent) 2.1.x. So far: the core service (`core/`), and
-from P0 a CLI and a bench that compares it with qBittorrent. There is no user interface yet.
+A BitTorrent client built on [libtorrent](https://github.com/arvidn/libtorrent) 2.1.x. The core (`core/`) runs as
+a service with an API; the user interface (`ui/`) is a web page that the core serves; the desktop application (`desktop/`)
+shows it in a window and looks after the core. The CLI and the bench from P0 compare it with qBittorrent.
 
 | Path | What it is |
 |---|---|
 | `core/` | `torrent-core`: the engine as a service with an HTTP + WebSocket API (`core/openapi.json`); options in `core/src/main.cpp` |
+| `ui/` | User interface: React, TypeScript, Vite. `npm run dev` with a running core, or `bench/demo.py` for made-up torrents |
+| `desktop/` | Desktop application for Windows: Tauri shell, tray icon, installer; `test/e2e.mjs` drives the real application |
 | `core/tests/` | Integration tests on a local swarm; need `torrent-core`, `tc` and Python 3 |
 | `docker/core.Dockerfile` | Headless image, and the tests on Linux (`--target test`) |
 | `spike/` | `tc`: creates, seeds and downloads v1 / v2 / hybrid torrents and magnets, prints timings as JSON |
@@ -44,6 +47,21 @@ cmake -S spike -B build/win -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_
 cmake --build build/win --config Release
 python bench/smoke_native.py build/win/Release/tc.exe
 ```
+
+### Desktop application and installer
+
+Needs the native build of the core (as above, with `core` and `build/core` instead of `spike` and `build/win`), Node.js and Rust.
+
+```
+npm install --prefix ui
+cd desktop
+npm install
+set CARGO_TARGET_DIR=..\build\desktop
+npm run build
+node test/e2e.mjs ../build/desktop/release ../build/win/Release/tc.exe
+```
+
+The installer is in `build/desktop/release/bundle/nsis`.
 
 ## Reading the numbers
 

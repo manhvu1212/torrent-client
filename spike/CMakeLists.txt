@@ -9,6 +9,9 @@ find_package(LibtorrentRasterbar REQUIRED)
 
 add_executable(tc tc.cpp)
 target_link_libraries(tc PRIVATE LibtorrentRasterbar::torrent-rasterbar)
+if(WIN32)
+  target_sources(tc PRIVATE ../core/src/utf8.manifest) # paths in argv are UTF-8
+endif()
 if(NOT MSVC)
   target_compile_options(tc PRIVATE -Wall -Wextra)
 endif()

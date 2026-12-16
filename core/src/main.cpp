@@ -1,13 +1,16 @@
 // torrent-core: the engine as a service. It has no user interface; clients use the HTTP API.
 //
 //   torrent-core --data-dir DIR [--listen 127.0.0.1:7117] [--download-dir DIR] [--settings FILE]
+//                [--web-root DIR]
 //
 // DIR/core.db holds all state. DIR/api.json tells local clients the URL and the token.
 // FILE is a JSON object like the body of PATCH /api/v1/settings; it replaces saved settings at every start.
+// --web-root is the built user interface (ui/dist), served at /.
 // The environment variable TC_TOKEN replaces the generated token.
 
 #include "engine.hpp"
 #include "server.hpp"
+#include "session_end.hpp"
 #include "store.hpp"
 
 #include <boost/asio/post.hpp>
@@ -30,7 +33,7 @@ namespace {
 
 struct arguments
 {
-	fs::path data_dir, download_dir, settings;
+	fs::path data_dir, download_dir, settings, web_root;
 	std::string listen = "127.0.0.1:7117";
 };
 
@@ -45,6 +48,7 @@ arguments parse(int argc, char** argv)
 		if (key == "--data-dir") a.data_dir = fs::absolute(value);
 		else if (key == "--download-dir") a.download_dir = fs::absolute(value);
 		else if (key == "--settings") a.settings = fs::absolute(value);
+		else if (key == "--web-root") a.web_root = fs::absolute(value);
 		else if (key == "--listen") a.listen = value;
 		else throw std::runtime_error("unknown option " + key);
 	}
@@ -110,7 +114,7 @@ int main(int argc, char** argv)
 	try { args = parse(argc, argv); }
 	catch (std::exception const& e)
 	{
-		std::cerr << e.what() << "\nusage: torrent-core --data-dir DIR [--listen 127.0.0.1:7117] [--download-dir DIR] [--settings FILE]\n";
+		std::cerr << e.what() << "\nusage: torrent-core --data-dir DIR [--listen 127.0.0.1:7117] [--download-dir DIR] [--settings FILE] [--web-root DIR]\n";
 		return 64;
 	}
 
@@ -129,10 +133,12 @@ int main(int argc, char** argv)
 		signals.add(SIGBREAK);
 #endif
 		signals.async_wait([&](auto ec, int) { if (!ec) io.stop(); });
+		session_end windows_session([&] { io.stop(); });
 
 		server_options options;
 		options.listen = parse_endpoint(args.listen);
 		options.token = token;
+		options.web_root = args.web_root;
 		options.shutdown = [&] {
 			asio::post(io, [&] {
 				delay.expires_after(std::chrono::milliseconds(200)); // the answer still has to go out
@@ -152,9 +158,11 @@ int main(int argc, char** argv)
 			for (int i = 0; i < 4; ++i) threads.emplace_back([&] { io.run(); });
 		}
 		log("info", "stopping");
+		core.stop();
+		// Last: while this file exists, others wait for the state to be saved.
 		std::error_code ignored;
 		fs::remove(args.data_dir / "api.json", ignored);
-		core.stop();
+		windows_session.finished();
 		return 0;
 	}
 	catch (std::exception const& e)

@@ -34,6 +34,8 @@ public:
 	json::object status();
 	json::array list();
 	json::object get(std::int64_t id);
+	// What a torrent file or magnet link holds, without adding it.
+	json::object inspect(json::object const& request);
 	json::object add(json::object const& request);
 	void remove(std::int64_t id, bool delete_files);
 	json::object patch(std::int64_t id, json::object const& request);
@@ -41,6 +43,7 @@ public:
 	void reannounce(std::int64_t id);
 	json::array files(std::int64_t id);
 	void patch_files(std::int64_t id, json::object const& request);
+	json::object pieces(std::int64_t id);
 	json::array peers(std::int64_t id);
 	json::array trackers(std::int64_t id);
 	json::object get_settings();

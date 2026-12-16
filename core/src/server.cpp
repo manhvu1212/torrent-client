@@ -13,6 +13,9 @@
 #include <boost/beast/websocket.hpp>
 
 #include <deque>
+#include <fstream>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -123,6 +126,7 @@ response route(context& ctx, request const& r, std::vector<std::string_view> con
 		ctx.options.shutdown();
 		return reply(r, http::status::accepted, json::object{});
 	}
+	if (p.size() == 1 && p[0] == "inspect") return post ? ok(e.inspect(body_of(r))) : not_allowed();
 	if (!p.empty() && p[0] == "torrents")
 	{
 		if (p.size() == 1)
@@ -147,6 +151,7 @@ response route(context& ctx, request const& r, std::vector<std::string_view> con
 				e.patch_files(id, body_of(r));
 				return empty();
 			}
+			if (p[2] == "pieces") return get ? ok(e.pieces(id)) : not_allowed();
 			if (p[2] == "peers") return get ? ok(e.peers(id)) : not_allowed();
 			if (p[2] == "trackers") return get ? ok(e.trackers(id)) : not_allowed();
 			if (p[2] == "recheck" || p[2] == "reannounce")
@@ -158,6 +163,38 @@ response route(context& ctx, request const& r, std::vector<std::string_view> con
 		}
 	}
 	return reply_error(r, 404, "not_found", "no such resource");
+}
+
+// The user interface: plain files, no token needed. They hold no data; the page asks for the token itself.
+response static_file(context const& ctx, request const& r, std::string_view target)
+{
+	static std::map<std::string, char const*> const types{{".html", "text/html; charset=utf-8"}, {".js", "text/javascript"},
+		{".css", "text/css"}, {".svg", "image/svg+xml"}, {".png", "image/png"}, {".ico", "image/x-icon"},
+		{".woff2", "font/woff2"}, {".json", "application/json"}, {".webmanifest", "application/manifest+json"}};
+	auto const missing = [&] { return reply_error(r, 404, "not_found", "no such resource"); };
+	if (ctx.options.web_root.empty()) return missing();
+	if (r.method() != http::verb::get) return reply_error(r, 405, "method_not_allowed", "this resource does not support this method");
+	// The build only produces simple names. Anything else, above all "..", ":" and "\\", is refused.
+	if (target.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./") != target.npos
+		|| target.find("..") != target.npos || target.find("//") != target.npos) // "//x" would become the absolute path "/x"
+		return missing();
+	bool const index = target == "/";
+	std::filesystem::path file = ctx.options.web_root / (index ? "index.html" : std::string(target.substr(1)));
+	file.make_preferred(); // a web root like \\?\C:\ui does not accept "/"
+	auto const type = types.find(file.extension().string());
+	std::ifstream in(file, std::ios::binary);
+	if (type == types.end() || !in) return missing();
+	response res{http::status::ok, r.version()};
+	res.body().assign(std::istreambuf_iterator<char>(in), {});
+	res.set(http::field::content_type, type->second);
+	// File names in /assets/ contain a hash of the content.
+	res.set(http::field::cache_control, target.substr(0, 8) == "/assets/" ? "public, max-age=31536000, immutable" : "no-cache");
+	res.set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+	res.set("X-Content-Type-Options", "nosniff");
+	res.set("Referrer-Policy", "no-referrer");
+	res.keep_alive(r.keep_alive());
+	res.prepare_payload();
+	return res;
 }
 
 response respond(context& ctx, request const& r)
@@ -181,7 +218,8 @@ response respond(context& ctx, request const& r)
 			return res;
 		}
 		auto parts = split(target);
-		if (parts.size() < 2 || parts[0] != "api" || parts[1] != "v1") return reply_error(r, 404, "not_found", "no such resource");
+		if (parts.empty() || parts[0] != "api") return static_file(ctx, r, target);
+		if (parts.size() < 2 || parts[1] != "v1") return reply_error(r, 404, "not_found", "no such resource");
 		if (!has_token(ctx, r)) return reply_error(r, 401, "unauthorized", "a valid bearer token is required");
 		parts.erase(parts.begin(), parts.begin() + 2);
 		return route(ctx, r, parts, query);
