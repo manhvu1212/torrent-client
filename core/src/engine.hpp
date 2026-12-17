@@ -124,6 +124,7 @@ private:
 	void apply_watching();
 	lt::settings_pack pack();
 	void apply_seed_limits();
+	void log_health();
 	std::int64_t seeding_time(entry const& e) const; // seconds
 	void notice(char const* kind, std::int64_t id, std::string name);
 	lt::add_torrent_params parse_source(json::object const& request);
@@ -148,7 +149,7 @@ private:
 	std::set<std::int64_t> m_changed, m_removed;
 	std::map<int, listener> m_listeners;
 	int m_next_listener = 0;
-	std::int64_t m_down_rate = 0, m_up_rate = 0, m_dht_nodes = 0;
+	std::int64_t m_down_rate = 0, m_up_rate = 0, m_dht_nodes = 0, m_peers = 0, m_disk_queue = 0;
 	int m_listen_port = 0, m_ip_rules = 0;
 	int m_mode = 0; // see settings::mode
 	bool m_watching = false; // somebody reads a file that is still downloading
@@ -162,7 +163,7 @@ private:
 	int m_outstanding_resume = 0, m_outstanding_flush = 0;
 	std::int64_t m_last_recv = 0, m_last_sent = 0;
 	lt::time_point m_last_stats{};
-	std::chrono::steady_clock::time_point m_next_tick{}, m_next_save{};
+	std::chrono::steady_clock::time_point m_next_tick{}, m_next_save{}, m_next_health{};
 
 	std::atomic<bool> m_stop{false}, m_fetches_cancelled{false};
 	bool m_stopped = false;

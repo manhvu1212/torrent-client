@@ -25,7 +25,7 @@ string(REGEX REPLACE "(..)" "0x\\1," openapi "${openapi}")
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/openapi.hpp "#pragma once\ninline constexpr unsigned char openapi_json[] = {${openapi}};\n")
 
 add_executable(torrent-core src/main.cpp src/server.cpp src/engine.cpp src/settings.cpp src/store.cpp src/log.cpp src/session_end.cpp
-  src/creator.cpp src/fetch.cpp src/ip_list.cpp src/net.cpp src/qbittorrent.cpp src/request.cpp src/rss.cpp src/stream.cpp src/watcher.cpp src/webhook.cpp)
+  src/creator.cpp src/fetch.cpp src/health.cpp src/ip_list.cpp src/net.cpp src/qbittorrent.cpp src/request.cpp src/rss.cpp src/stream.cpp src/watcher.cpp src/webhook.cpp)
 target_include_directories(torrent-core PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(torrent-core PRIVATE LibtorrentRasterbar::torrent-rasterbar Boost::json Threads::Threads CURL::libcurl pugixml::pugixml)
 if(unofficial-sqlite3_FOUND)
@@ -38,7 +38,7 @@ if(WIN32)
   # The manifest makes UTF-8 the code page of the process, so paths in argv and std::string are UTF-8.
   target_sources(torrent-core PRIVATE src/utf8.manifest src/version.rc)
   target_compile_definitions(torrent-core PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_link_libraries(torrent-core PRIVATE user32 iphlpapi)
+  target_link_libraries(torrent-core PRIVATE user32 iphlpapi psapi)
   target_compile_options(torrent-core PRIVATE /W4 /utf-8 /bigobj)
 else()
   target_compile_options(torrent-core PRIVATE -Wall -Wextra)

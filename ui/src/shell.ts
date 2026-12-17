@@ -9,12 +9,12 @@ export const shellKind = sessionStorage.getItem('shell')
 export const inShell = shellKind === '1'
 
 /** `player` is the name of the media player that playOutside() starts; null = not chosen yet. */
-export interface ShellInfo { autostart: boolean; player: string | null }
+export interface ShellInfo { autostart: boolean; player: string | null; updates?: boolean; update?: string | null }
 export let shellInfo: ShellInfo | null = null
 
 declare global {
   interface Window {
-    shell: { open(sources: Source[]): void; folder(path: string | null): void; info(info: ShellInfo): void; torrents(some: Source[], folder: string | null): void }
+    shell: { open(sources: Source[]): void; folder(path: string | null): void; info(info: ShellInfo): void; updating(done: number, total: number | null): void; torrents(some: Source[], folder: string | null): void }
   }
 }
 
@@ -37,7 +37,9 @@ window.shell = {
     torrentsHandler = null
     torrents = []
   },
-  info: info => { shellInfo = info; infoHandler?.(); infoHandler = null },
+  info: info => { shellInfo = info; infoHandler?.(); infoHandler = null; window.dispatchEvent(new Event('shellinfo')) },
+  // done = -1: it failed
+  updating: (done, total) => window.dispatchEvent(new CustomEvent('updating', { detail: { done, total } })),
 }
 
 export function onOpen(handler: (sources: Source[]) => void) {
@@ -65,6 +67,9 @@ export const choosePlayer = () => new Promise<void>(resolve => { infoHandler = r
 
 /** Only in the Android app: back to the screen where a computer is chosen. */
 export const disconnect = () => ask('disconnect', '')
+
+/** Downloads the waiting update, checks its signature and installs it; the application starts again. */
+export const installUpdate = () => ask('update', '')
 
 /** Start together with Windows, without a window. */
 export function setAutostart(on: boolean) {

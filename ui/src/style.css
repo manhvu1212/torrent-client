@@ -170,6 +170,7 @@ nav h2 { font-size: 11.5px; font-weight: 400; color: var(--faint); padding: 12px
 .nav-folder .toggle { width: 18px; padding: 0; justify-content: center; flex: none; opacity: 1 }
 .nav-folder .toggle .icon { width: 11px; height: 11px; color: var(--faint); transition: transform .12s }
 .nav-folder .toggle[aria-expanded=true] .icon { transform: rotate(90deg) }
+.statusbar .update { border: 0; background: none; padding: 0; color: var(--accent); font-weight: 600 }
 .statusbar .mode { border: 0; background: none; padding: 0; color: var(--faint) }
 .statusbar .mode.is-limited, .statusbar .mode.is-stopped { color: var(--wait); font-weight: 600 }
 

@@ -9,6 +9,7 @@
 mod core;
 mod player;
 mod torrents;
+mod update;
 
 use serde_json::json;
 use std::{
@@ -50,15 +51,24 @@ fn main() {
         }
         return;
     }
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         // Must be the first plugin. A second start hands its arguments to the first one and ends.
         .plugin(tauri_plugin_single_instance::init(|app, args, directory| {
+            // For scripts, and for systems where the window cannot show: installs the update that is waiting.
+            if args.iter().any(|a| a == "--install-update") {
+                start_update(app);
+                return;
+            }
             take_arguments(app, &args[1..], Path::new(&directory));
             show_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])));
+    if update::ENABLED {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
         .setup(|app| {
             let app = app.handle();
             let paths = paths(app)?;
@@ -80,6 +90,14 @@ fn main() {
                 watch(app.clone(), child);
             }
             announce(app.clone());
+            update::watch(app.clone(), |app, version, _notes| {
+                let title = if is_vietnamese() { "Có bản mới" } else { "An update is ready" };
+                let _ = app.notification().builder().title(title).body(format!("Torrent Client {version}")).show();
+                if let Some(w) = app.get_webview_window("main") {
+                    send_info(&w, &w.state::<State>());
+                }
+                let _ = build_tray_menu(app, Some(version));
+            });
             build_tray(app)?;
             let args: Vec<String> = std::env::args().skip(1).collect();
             take_arguments(app, &args, &std::env::current_dir().unwrap_or_default());
@@ -220,7 +238,8 @@ fn show_window(app: &AppHandle) {
 fn send_info(window: &WebviewWindow, state: &State) {
     let autostart = window.autolaunch().is_enabled().unwrap_or(false);
     let player = player::chosen(&state.paths.data_dir).and_then(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()));
-    let _ = window.eval(format!("window.shell.info({})", json!({ "autostart": autostart, "player": player })));
+    let update = update::waiting(window.app_handle());
+    let _ = window.eval(format!("window.shell.info({})", json!({ "autostart": autostart, "player": player, "updates": update::ENABLED, "update": update })));
 }
 
 /// Starts the media player. The page names only the address, never the program.
@@ -300,6 +319,44 @@ fn pick_torrents(app: &AppHandle) {
     });
 }
 
+/// Downloads the waiting update, checks its signature and installs it. The installer ends this application and starts the new one.
+fn start_update(app: &AppHandle) {
+    if update::waiting(app).is_none() {
+        update::note(app, "asked to install, but there is no update");
+        return;
+    }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let tell = app.clone();
+            let progress = move |done: u64, total: Option<u64>| {
+                if let Some(w) = tell.get_webview_window("main") {
+                    let _ = w.eval(format!("window.shell.updating({done}, {})", json!(total)));
+                }
+            };
+            let data_dir = app.state::<State>().paths.data_dir.clone();
+            let quitting = app.clone();
+            let stopped = std::sync::Arc::new(AtomicBool::new(false));
+            let stopped_here = stopped.clone();
+            let before = move || {
+                stopped_here.store(true, Ordering::SeqCst);
+                // The installer would stop the core as well; this way it has saved everything first.
+                quitting.state::<State>().quitting.store(true, Ordering::SeqCst);
+                core::stop(&data_dir);
+            };
+            if let Err(e) = update::install(&app, progress, before).await {
+                if stopped.load(Ordering::SeqCst) {
+                    // The core is down already; a new start brings everything back.
+                    app.restart();
+                }
+                app.state::<State>().quitting.store(false, Ordering::SeqCst);
+                app.dialog().message(e).title("Torrent Client").kind(MessageDialogKind::Error).show(|_| {});
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.eval("window.shell.updating(-1, null)");
+                }
+            }
+        });
+}
+
 /// A request of the page: tcshell:<command>?<argument>
 fn serve_page(app: &AppHandle, request: &Url) {
     let argument = percent_decode(request.query().unwrap_or_default());
@@ -308,6 +365,7 @@ fn serve_page(app: &AppHandle, request: &Url) {
         "play" => play(app, &argument),
         "choose-player" => choose_player(app),
         "pick-torrents" => pick_torrents(app),
+        "update" => start_update(app),
         "autostart" => {
             let autolaunch = app.autolaunch();
             if let Err(e) = if argument == "on" { autolaunch.enable() } else { autolaunch.disable() } {
@@ -444,17 +502,32 @@ fn announce(app: AppHandle) {
     });
 }
 
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+fn tray_menu(app: &AppHandle, update: Option<&str>) -> tauri::Result<Menu<tauri::Wry>> {
     let (open, quit) = if is_vietnamese() { ("Mở", "Thoát") } else { ("Open", "Quit") };
     let open = MenuItem::with_id(app, "open", open, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
+    let Some(version) = update else { return Menu::with_items(app, &[&open, &quit]) };
+    let text = if is_vietnamese() { format!("Cài bản {version}") } else { format!("Install version {version}") };
+    let install = MenuItem::with_id(app, "update", text, true, None::<&str>)?;
+    Menu::with_items(app, &[&open, &install, &quit])
+}
+
+fn build_tray_menu(app: &AppHandle, update: Option<&str>) -> tauri::Result<()> {
+    if let Some(tray) = app.tray_by_id("main") {
+        tray.set_menu(Some(tray_menu(app, update)?))?;
+    }
+    Ok(())
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().expect("the bundle has an icon").clone())
         .tooltip("Torrent Client")
-        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .menu(&tray_menu(app, None)?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_window(app),
+            "update" => start_update(app),
             "quit" => leave(app),
             _ => {}
         })

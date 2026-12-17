@@ -428,6 +428,21 @@ class SwarmTest(unittest.TestCase):
         time.sleep(2.5)
         self.assertEqual(c.ok("GET", f"/torrents/{tid}")["state"], "seeding")  # the user knows better
 
+    def test_health_in_the_log(self):
+        os.environ["TC_HEALTH_SECONDS"] = "1"
+        try:
+            c = self.core()
+        finally:
+            del os.environ["TC_HEALTH_SECONDS"]
+        c.ok("POST", "/torrents", {"torrent": self.torrents["multi"]["torrent"], "paused": True})
+        lines = lambda: [json.loads(x) for x in (c.data / "core.log").read_text().splitlines() if '"health"' in x]
+        line = wait_for("health", lambda: (h := lines()) and h[-1]["torrents"] == 1 and h[-1])
+        self.assertGreater(line["memory_mb"], 0)
+        self.assertGreater(line["handles"], 5)
+        self.assertGreater(line["threads"], 3)
+        self.assertEqual((line["running"], line["readers"]), (0, 0))
+        self.assertTrue({"cpu_s", "peers", "download_kib_s", "upload_kib_s", "dht_nodes", "disk_queue", "notices"} <= set(line))
+
     def test_names_that_are_not_text(self):
         """One link with such a name must not make the whole list unreadable, now or after a restart."""
         port = free_port()

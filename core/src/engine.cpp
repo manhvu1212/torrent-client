@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "health.hpp"
 #include "ip_list.hpp"
 
 #include <libtorrent/alert_types.hpp>
@@ -15,6 +16,7 @@
 #include <libtorrent/write_resume_data.hpp>
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -351,6 +353,8 @@ void engine::handle(lt::alert* a)
 		static int const recv = lt::find_metric_idx("net.recv_payload_bytes");
 		static int const sent = lt::find_metric_idx("net.sent_payload_bytes");
 		static int const nodes = lt::find_metric_idx("dht.dht_nodes");
+		static int const peers = lt::find_metric_idx("peer.num_peers_connected");
+		static int const queued = lt::find_metric_idx("disk.queued_disk_jobs");
 		auto const counters = st->counters();
 		double const dt = std::chrono::duration<double>(st->timestamp() - m_last_stats).count();
 		{
@@ -361,6 +365,8 @@ void engine::handle(lt::alert* a)
 				m_up_rate = std::int64_t(double(counters[sent] - m_last_sent) / dt);
 			}
 			m_dht_nodes = counters[nodes];
+			m_peers = counters[peers];
+			m_disk_queue = counters[queued];
 		}
 		m_last_recv = counters[recv];
 		m_last_sent = counters[sent];
@@ -511,6 +517,41 @@ void engine::apply_seed_limits()
 	}
 }
 
+namespace {
+std::chrono::seconds health_interval()
+{
+	static auto const seconds = [] {
+		char const* const text = std::getenv("TC_HEALTH_SECONDS"); // for the tests
+		return text ? std::chrono::seconds(std::max(1, std::atoi(text))) : std::chrono::seconds(600);
+	}();
+	return seconds;
+}
+} // namespace
+
+// One line every ten minutes: enough to see in the log of a few days whether something grows.
+void engine::log_health()
+{
+	process_usage const u = measure_process();
+	json::object fields{{"memory_mb", u.memory < 0 ? json::value(nullptr) : json::value(std::int64_t(u.memory / (1024 * 1024)))},
+		{"handles", u.handles}, {"threads", u.threads}, {"cpu_s", std::int64_t(u.cpu_seconds)}};
+	{
+		std::lock_guard const lock(m_mutex);
+		std::int64_t active = 0;
+		for (auto const& [id, e] : m_torrents)
+			if (!(e.status.flags & lt::torrent_flags::paused)) ++active;
+		fields["torrents"] = m_torrents.size();
+		fields["running"] = active;
+		fields["peers"] = m_peers;
+		fields["download_kib_s"] = m_down_rate / 1024;
+		fields["upload_kib_s"] = m_up_rate / 1024;
+		fields["dht_nodes"] = m_dht_nodes;
+		fields["disk_queue"] = m_disk_queue;
+		fields["readers"] = m_readers.size();
+		fields["notices"] = m_notices.size();
+	}
+	log("info", "health", std::move(fields));
+}
+
 void engine::tick()
 {
 	publish();
@@ -520,6 +561,13 @@ void engine::tick()
 	apply_seed_limits();
 	m_session->post_torrent_updates();
 	m_session->post_session_stats();
+	if (clk::now() >= m_next_health)
+	{
+		// The first one shortly after the start, when everything is loaded.
+		bool const first = m_next_health == clk::time_point{};
+		m_next_health = clk::now() + health_interval();
+		if (!first) log_health();
+	}
 	if (clk::now() < m_next_save) return;
 	m_next_save = clk::now() + 30s;
 

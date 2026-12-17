@@ -9,7 +9,7 @@ import { copy, Dialog, Icon, LabelInput } from './parts'
 import { mainFile, Player } from './Player'
 import { Rss } from './Rss'
 import { SettingsDialog } from './SettingsDialog'
-import { inShell, onOpen, reveal } from './shell'
+import { inShell, installUpdate, onOpen, reveal, shellInfo } from './shell'
 import { connect, useLive } from './store'
 import { sortTorrents, TorrentTable, type Sort } from './TorrentTable'
 
@@ -56,6 +56,25 @@ function TokenGate() {
         <button className="primary" disabled={!value.trim()}>{t('connect')}</button>
       </form>
     </main>
+  )
+}
+
+/** A note in the status bar when a signed update is waiting; a click installs it. */
+function UpdateButton() {
+  const [version, setVersion] = useState(shellInfo?.update ?? null)
+  const [progress, setProgress] = useState<number | null>(null)
+  useEffect(() => {
+    const info = () => setVersion(shellInfo?.update ?? null)
+    const step = (e: Event) => { const { done, total } = (e as CustomEvent).detail; setProgress(done < 0 ? null : total ? done / total : 0) }
+    window.addEventListener('shellinfo', info)
+    window.addEventListener('updating', step)
+    return () => { window.removeEventListener('shellinfo', info); window.removeEventListener('updating', step) }
+  }, [])
+  if (!version) return null
+  return (
+    <button className="update" disabled={progress !== null} onClick={() => { setProgress(0); installUpdate() }}>
+      {progress === null ? t('updateReady', { version }) : t('updateProgress', { n: Math.round(progress * 100) })}
+    </button>
   )
 }
 
@@ -224,6 +243,7 @@ function Main() {
                 {t(`mode_${status!.mode}`)}
               </button>
               <span className="spacer" />
+              <UpdateButton />
               <span className="faint">{t('dhtNodes', { n: status!.dht_nodes })}</span>
               <span className={status!.listen_port ? 'faint' : 'bad'}>{status!.offline ? t('offline') : status!.listen_port ? t('port', { n: status!.listen_port }) : t('portClosed')}</span>
             </>

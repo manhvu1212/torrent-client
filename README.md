@@ -1,8 +1,25 @@
-# torrent-client (working title)
+# Torrent Client (working title)
 
-A BitTorrent client built on [libtorrent](https://github.com/arvidn/libtorrent) 2.1.x. The core (`core/`) runs as
-a service with an API; the user interface (`ui/`) is a web page that the core serves; the desktop application (`desktop/`)
-shows it in a window and looks after the core. The CLI and the bench from P0 compare it with qBittorrent.
+A BitTorrent client for Windows, built on [libtorrent](https://github.com/arvidn/libtorrent) 2.1.x. A personal project:
+there are no published releases, and the installer is not signed.
+
+- BitTorrent v1, v2 and hybrid torrents, magnet links, DHT, PEX, µTP, encryption, WebTorrent
+- Watch films while they download (HTTP range requests, the pieces at the playing position first), in the app or in VLC / mpv
+- RSS with download rules, speed schedule, labels, seeding limits, watched folders, torrent creation, IP block lists
+- Bind all traffic to one network adapter (a VPN) and stop when it is gone
+- A local API (OpenAPI + WebSocket), the qBittorrent API for Sonarr and Radarr, a webhook
+- Remote control from other devices in the home network, and an Android app for it
+- In Vietnamese and English
+
+The core (`core/`) runs as a service with an API; the user interface (`ui/`) is a web page that the core serves; the
+desktop application (`desktop/`) shows it in a window and looks after the core. The CLI and the bench from the first
+phase compare it with qBittorrent and uTorrent.
+
+MIT licence (`LICENSE`). libtorrent is under the BSD licence; `patches/` holds one change to it.
+
+The core writes `core.log` (one JSON object per line, times in UTC) in its data directory, on Windows
+`%LOCALAPPDATA%\io.github.manhvu1212.torrentclient`; every ten minutes a line `health` with its memory, handles,
+threads and peers. The desktop shell writes `shell.log` there about updates.
 
 | Path | What it is |
 |---|---|
@@ -67,6 +84,10 @@ node test/e2e.mjs ../build/desktop/release ../build/win/Release/tc.exe
 ```
 
 The installer is in `build/desktop/release/bundle/nsis`.
+
+Such a build never looks for updates. `desktop/release.mjs` makes one that does: it signs the installer with a key of
+Tauri's updater and writes `latest.json`; `--publish` puts both on the releases page of this repository. The comment at
+its top says what it needs.
 
 ### Android app
 

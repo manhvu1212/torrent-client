@@ -1,6 +1,6 @@
 {
   "name": "torrent-core",
-  "version-string": "0.3.1",
+  "version-string": "0.3.2",
   "builtin-baseline": "2b1889a6488e213283e331928f51f240405785cc",
   "dependencies": ["boost-asio", "boost-beast", "boost-json", "curl", "libtorrent", "pugixml", "sqlite3"]
 }
