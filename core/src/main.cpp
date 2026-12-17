@@ -124,6 +124,10 @@ int main(int argc, char** argv)
 		store db(args.data_dir / "core.db");
 		std::string const token = load_token(db);
 		engine core(db, args.download_dir.string(), load_overrides(args.settings));
+		auto feeds = std::make_unique<rss>(db, core);
+		auto maker = std::make_unique<creator>([&core](std::string const& torrent, std::string const& directory) {
+			core.add({{"torrent", torrent}, {"save_path", directory}}, true);
+		});
 
 		asio::io_context io;
 		auto guard = asio::make_work_guard(io);
@@ -145,7 +149,7 @@ int main(int argc, char** argv)
 				delay.async_wait([&](auto ec) { if (!ec) io.stop(); });
 			});
 		};
-		auto const bound = start_server(io, core, std::move(options));
+		auto const bound = start_server(io, core, *feeds, *maker, std::move(options));
 		std::string const host = bound.address().is_v6() ? "[" + bound.address().to_string() + "]" : bound.address().to_string();
 		std::string const url = "http://" + host + ":" + std::to_string(bound.port());
 		if (!bound.address().is_loopback())
@@ -158,6 +162,8 @@ int main(int argc, char** argv)
 			for (int i = 0; i < 4; ++i) threads.emplace_back([&] { io.run(); });
 		}
 		log("info", "stopping");
+		maker.reset();
+		feeds.reset();
 		core.stop();
 		// Last: while this file exists, others wait for the state to be saved.
 		std::error_code ignored;

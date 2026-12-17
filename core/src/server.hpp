@@ -1,6 +1,8 @@
 #pragma once
 
+#include "creator.hpp"
 #include "engine.hpp"
+#include "rss.hpp"
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -18,4 +20,5 @@ struct server_options
 };
 
 // Binds the API and serves it on `io`. Returns the bound endpoint (the port may have been 0). Throws when it cannot bind.
-boost::asio::ip::tcp::endpoint start_server(boost::asio::io_context& io, engine& e, server_options options);
+// Opens a second port for other devices of the home network while the setting remote_enabled is on.
+boost::asio::ip::tcp::endpoint start_server(boost::asio::io_context& io, engine& e, rss& feeds, creator& maker, server_options options);

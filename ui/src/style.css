@@ -157,14 +157,61 @@ dialog fieldset { display: grid; gap: 8px }
 .toast.bad { border-color: var(--bad) }
 .drop-target { position: fixed; inset: 10px; z-index: 4; display: grid; place-content: center; font-size: 18px; border: 2px dashed var(--accent); border-radius: 12px; background: color-mix(in srgb, var(--surface) 88%, transparent); pointer-events: none }
 
+nav h2 { font-size: 11.5px; font-weight: 400; color: var(--faint); padding: 12px 10px 2px }
+.nav-label { display: inline-flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.nav-label .icon { width: 14px; height: 14px; color: var(--faint) }
+.nav-rss { margin-top: 12px }
+.statusbar .mode { border: 0; background: none; padding: 0; color: var(--faint) }
+.statusbar .mode.is-limited, .statusbar .mode.is-stopped { color: var(--wait); font-weight: 600 }
+
+.rss { flex: 1; min-height: 0; display: grid; grid-template-columns: 250px minmax(0, 1fr) }
+.rss aside { border-right: 1px solid var(--line); padding: 10px; display: flex; flex-direction: column; gap: 2px; overflow: auto }
+.rss aside form { display: flex; gap: 6px; padding-bottom: 8px }
+.rss aside > button { border-color: transparent; background: none; justify-content: space-between; flex: none }
+.rss aside > button > span:first-child { overflow: hidden; text-overflow: ellipsis }
+.rss aside > button[aria-current=true] { background: var(--selected) }
+.rss aside > .rules-button { margin-top: auto; justify-content: center; border-color: var(--line) }
+.rss section { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 0; min-height: 0 }
+.rss section header { display: flex; gap: 8px; align-items: start }
+.items { overflow: auto; flex: 1 }
+.items > div { display: grid; grid-template-columns: minmax(0, 1fr) auto 84px; gap: 14px; align-items: center; padding: 5px 0; border-top: 1px solid var(--line); min-height: 38px }
+.items > div > :last-child { justify-self: end }
+.items em { font-style: normal }
+.rule-tabs { display: flex; flex-wrap: wrap; gap: 6px }
+.rule-tabs [aria-current=true] { background: var(--selected); border-color: var(--accent) }
+.matches { background: var(--hover); border-radius: 6px; padding: 8px 10px; display: grid; gap: 2px; align-content: start; min-height: 60px }
+progress { width: 100%; accent-color: var(--accent) }
+
+.schedule { display: grid; gap: 8px }
+.brushes { display: flex; flex-wrap: wrap; gap: 6px }
+.brushes [aria-checked=true] { border-color: var(--accent); background: var(--selected) }
+.brushes i { width: 12px; height: 12px; border-radius: 3px }
+.hours { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)); gap: 2px; align-items: center; font-size: 11px; touch-action: none; user-select: none }
+.hours button { height: 18px; padding: 0; border: 0; border-radius: 2px }
+.mode-0, .hours button.mode-0 { background: var(--track) }
+.mode-1, .hours button.mode-1 { background: var(--wait) }
+.mode-2, .hours button.mode-2 { background: var(--bad) }
+
 @media (max-width: 700px) {
   .app { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); grid-template-areas: 'toolbar' 'nav' 'main' 'status' }
   nav { flex-direction: row; padding-bottom: 8px }
   nav button { gap: 8px; flex: none }
-  .toolbar { flex-wrap: wrap }
+  .app { height: 100dvh }
+  .toolbar { gap: 4px; padding: 8px }
+  .toolbar button { font-size: 0; gap: 0; padding: 8px }
+  .search { flex: 1; min-width: 0 }
+  .statusbar { gap: 12px; padding: 5px 10px; white-space: nowrap; overflow: hidden }
+  .statusbar .faint:not(.mode), .statusbar .spacer { display: none }
+  .rate { min-width: 0 }
   .app > main { border-left: 0; border-radius: 0 }
-  .row { min-width: 0; grid-template-columns: minmax(0, 1fr) 150px 78px; gap: 10px }
+  .row { min-width: 0; grid-template-columns: minmax(0, 1fr) 112px 70px; gap: 10px; padding: 0 10px }
   .rows { min-width: 0 }
   .row > :nth-child(n + 5), .row > :nth-child(3) { display: none }
   .side { grid-template-columns: 1fr }
+  nav h2 { display: none }
+  .nav-rss { margin-top: 0 }
+  .rss { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) }
+  .rss aside { border-right: 0; border-bottom: 1px solid var(--line); max-height: 180px }
+  .items > div { grid-template-columns: minmax(0, 1fr) auto }
+  .items > div > :nth-child(2) { display: none }
 }

@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "ip_list.hpp"
 
 #include <libtorrent/alert_types.hpp>
 #include <libtorrent/announce_entry.hpp>
@@ -15,6 +16,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <sstream>
 
@@ -31,94 +34,31 @@ std::int64_t to_id(lt::client_data_t const& d) { return static_cast<std::int64_t
 template <typename T>
 std::string to_text(T const& v) { std::ostringstream s; s << v; return s.str(); }
 
-std::string decode_base64(std::string_view in)
+std::tm local_time()
 {
-	std::string out;
-	out.reserve(in.size() * 3 / 4);
-	std::uint32_t bits = 0;
-	int n = 0;
-	while (!in.empty() && in.back() == '=') in.remove_suffix(1);
-	for (char const c : in)
-	{
-		int const v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26
-			: c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
-		if (v < 0) throw api_error(400, "invalid_torrent", "\"torrent\" is not valid base64");
-		bits = (bits << 6) | std::uint32_t(v);
-		n += 6;
-		if (n >= 8)
-		{
-			n -= 8;
-			out.push_back(char((bits >> n) & 0xff));
-		}
-	}
-	return out;
+	std::time_t const now = std::time(nullptr);
+	std::tm tm{};
+#ifdef _WIN32
+	localtime_s(&tm, &now);
+#else
+	localtime_r(&now, &tm);
+#endif
+	return tm;
 }
 
-std::string encode_base64(std::string const& in)
+constexpr lt::torrent_flags_t user_paused(lt::torrent_flags_t flags)
 {
-	static char const digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-	std::string out;
-	for (std::size_t i = 0; i < in.size(); i += 3)
-	{
-		std::uint32_t v = 0;
-		for (std::size_t k = 0; k < 3; ++k) v = (v << 8) | (i + k < in.size() ? static_cast<unsigned char>(in[i + k]) : 0u);
-		for (std::size_t k = 0; k < 4; ++k) out.push_back(i + k <= in.size() ? digits[(v >> (18 - 6 * k)) & 63] : '=');
-	}
-	return out;
+	// Torrents that wait for their turn are paused too, but stay auto-managed.
+	return (flags & lt::torrent_flags::auto_managed) ? lt::torrent_flags_t{} : flags & lt::torrent_flags::paused;
 }
 
-std::string text(json::object const& o, char const* key)
-{
-	if (!o.at(key).is_string()) throw api_error(400, "invalid_request", std::string(key) + " must be a string");
-	return std::string(o.at(key).get_string());
-}
-
-bool boolean(json::object const& o, char const* key)
-{
-	if (!o.at(key).is_bool()) throw api_error(400, "invalid_request", std::string(key) + " must be true or false");
-	return o.at(key).get_bool();
-}
-
-int integer(json::value const& v, char const* key, std::int64_t low, std::int64_t high)
-{
-	if (!v.is_int64() || v.get_int64() < low || v.get_int64() > high)
-		throw api_error(400, "invalid_request", std::string(key) + " must be an integer from "
-			+ std::to_string(low) + " to " + std::to_string(high));
-	return int(v.get_int64());
-}
-
-void only_keys(json::object const& o, std::initializer_list<std::string_view> allowed)
-{
-	for (auto const& kv : o)
-		if (std::find(allowed.begin(), allowed.end(), std::string_view(kv.key())) == allowed.end())
-			throw api_error(400, "invalid_request", "unknown field: " + std::string(kv.key()));
-}
-
-std::string absolute_path(json::object const& o, char const* key)
-{
-	std::string const p = text(o, key);
-	if (!std::filesystem::path(p).is_absolute())
-		throw api_error(400, "invalid_request", std::string(key) + " must be an absolute path");
-	return p;
-}
-
-lt::add_torrent_params parse_source(json::object const& r)
-{
-	bool const magnet = r.contains("magnet");
-	if (magnet == r.contains("torrent"))
-		throw api_error(400, "invalid_request", "give either \"magnet\" or \"torrent\"");
-	lt::error_code ec;
-	lt::add_torrent_params atp = magnet ? lt::parse_magnet_uri(text(r, "magnet"), ec)
-		: lt::load_torrent_buffer(decode_base64(text(r, "torrent")), ec, {});
-	if (ec) throw api_error(400, magnet ? "invalid_magnet" : "invalid_torrent", ec.message());
-	return atp;
-}
-
-char const* state_name(lt::torrent_status const& s)
+char const* state_name(lt::torrent_status const& s, bool const stopped, bool const on_disk)
 {
 	if (s.errc) return "error";
+	if (s.is_finished && s.total_payload_download > 0 && !on_disk) return "downloading";
 	if (s.state == lt::torrent_status::checking_resume_data || s.state == lt::torrent_status::checking_files) return "checking";
-	if (s.flags & lt::torrent_flags::paused) return s.flags & lt::torrent_flags::auto_managed ? "queued" : "paused";
+	if (user_paused(s.flags)) return "paused";
+	if (stopped || (s.flags & lt::torrent_flags::paused)) return "queued";
 	switch (s.state)
 	{
 		case lt::torrent_status::downloading_metadata: return "metadata";
@@ -145,8 +85,22 @@ engine::engine(store& db, std::string const& default_download_dir, json::object 
 		try { params = lt::read_session_params(*state, lt::session_handle::save_dht_state); }
 		catch (std::exception const& e) { log("warn", "ignoring the saved DHT state", {{"error", e.what()}}); }
 	}
-	params.settings = m_settings.pack();
+	m_mode = m_settings.mode(local_time());
+	params.settings = m_settings.pack(m_mode == 1);
 	m_session = std::make_unique<lt::session>(std::move(params));
+	m_default_classes = m_session->get_peer_class_filter();
+	apply_peer_classes();
+	if (m_mode == 2) m_session->pause();
+	if (std::string const file = m_settings.text("ip_filter_file"); !file.empty())
+	{
+		try
+		{
+			auto const list = read_ip_list(file);
+			m_session->set_ip_filter(list.filter);
+			m_ip_rules = list.rules;
+		}
+		catch (api_error const& e) { log("error", "the IP filter is NOT active", {{"error", e.what()}}); }
+	}
 	load();
 	m_thread = std::thread([this] { run(); });
 }
@@ -155,7 +109,7 @@ engine::~engine() { stop(); }
 
 void engine::load()
 {
-	std::map<std::int64_t, bool> dirty;
+	std::map<std::int64_t, entry> entries;
 	int rechecking = 0;
 	for (auto& row : m_db.torrents())
 	{
@@ -180,10 +134,14 @@ void engine::load()
 			++rechecking;
 		}
 		m_session->async_add_torrent(std::move(atp));
-		dirty.emplace(row.id, row.dirty);
+		entry e;
+		e.dirty = row.dirty;
+		e.label = std::move(row.label);
+		e.exempt = row.exempt;
+		entries.emplace(row.id, std::move(e));
 	}
 
-	for (std::size_t seen = 0; seen < dirty.size();)
+	for (std::size_t seen = 0; seen < entries.size();)
 	{
 		m_session->wait_for_alert(1s);
 		std::vector<lt::alert*> alerts;
@@ -203,12 +161,15 @@ void engine::load()
 				log("error", "cannot load a torrent", {{"id", id}, {"error", added->error.message()}});
 				continue;
 			}
-			entry e{added->handle, added->handle.status(), dirty.at(id)};
+			entry e = std::move(entries.at(id));
+			e.handle = added->handle;
+			e.status = added->handle.status();
+			e.updated = clk::now();
 			std::lock_guard const lock(m_mutex);
 			m_torrents.emplace(id, std::move(e));
 		}
 	}
-	log("info", "torrents loaded", {{"count", dirty.size()}, {"rechecking", rechecking}});
+	log("info", "torrents loaded", {{"count", entries.size()}, {"rechecking", rechecking}});
 }
 
 void engine::stop()
@@ -229,6 +190,7 @@ void engine::stop()
 		}
 	}
 	auto const deadline = clk::now() + 30s;
+	m_outstanding_flush = 0;
 	// Blocks of incomplete pieces only count in the resume data once they are on the disk.
 	for (auto const& h : unfinished)
 	{
@@ -302,7 +264,22 @@ void engine::handle(lt::alert* a)
 		if (f->error != lt::errors::resume_data_not_modified)
 			log("warn", "cannot save resume data", {{"detail", f->message()}});
 	}
-	else if (lt::alert_cast<lt::cache_flushed_alert>(a)) --m_outstanding_flush; // answers flush_cache() in stop()
+	else if (auto const* c = lt::alert_cast<lt::cache_flushed_alert>(a))
+	{
+		--m_outstanding_flush; // only stop() counts
+		if (m_stopped || !c->handle.is_valid()) return;
+		std::int64_t const id = to_id(c->handle.userdata());
+		auto const s = c->handle.status(lt::torrent_handle::query_name);
+		{
+			std::lock_guard const lock(m_mutex);
+			auto const i = m_torrents.find(id);
+			if (i == m_torrents.end() || i->second.on_disk || !s.is_finished) return;
+			i->second.on_disk = true;
+			m_changed.insert(id);
+		}
+		// Also reached when a complete torrent is loaded; only a download of this session is news.
+		if (s.total_payload_download > 0) notice("finished", id, s.name);
+	}
 	else if (auto const* u = lt::alert_cast<lt::state_update_alert>(a))
 	{
 		std::vector<std::int64_t> newly_dirty;
@@ -314,6 +291,8 @@ void engine::handle(lt::alert* a)
 				auto const i = m_torrents.find(to_id(st.handle.userdata()));
 				if (i == m_torrents.end()) continue;
 				i->second.status = st;
+				i->second.updated = clk::now();
+				if (!st.is_finished) i->second.on_disk = false;
 				m_changed.insert(i->first);
 				if (!i->second.dirty && !st.is_finished && st.total_payload_download > 0)
 				{
@@ -325,7 +304,11 @@ void engine::handle(lt::alert* a)
 		for (auto const id : newly_dirty) m_db.set_dirty(id, true);
 	}
 	else if (auto const* m = lt::alert_cast<lt::metadata_received_alert>(a)) request_resume(m->handle);
-	else if (auto const* t = lt::alert_cast<lt::torrent_finished_alert>(a)) request_resume(t->handle);
+	else if (auto const* t = lt::alert_cast<lt::torrent_finished_alert>(a))
+	{
+		request_resume(t->handle);
+		if (t->handle.is_valid()) t->handle.flush_cache(); // answered by cache_flushed_alert
+	}
 	else if (auto const* p = lt::alert_cast<lt::torrent_paused_alert>(a)) request_resume(p->handle);
 	else if (auto const* s = lt::alert_cast<lt::storage_moved_alert>(a)) request_resume(s->handle);
 	else if (auto const* st = lt::alert_cast<lt::session_stats_alert>(a))
@@ -333,19 +316,19 @@ void engine::handle(lt::alert* a)
 		static int const recv = lt::find_metric_idx("net.recv_payload_bytes");
 		static int const sent = lt::find_metric_idx("net.sent_payload_bytes");
 		static int const nodes = lt::find_metric_idx("dht.dht_nodes");
-		auto const c = st->counters();
+		auto const counters = st->counters();
 		double const dt = std::chrono::duration<double>(st->timestamp() - m_last_stats).count();
 		{
 			std::lock_guard const lock(m_mutex);
 			if (m_last_stats != lt::time_point{} && dt > 0)
 			{
-				m_down_rate = std::int64_t(double(c[recv] - m_last_recv) / dt);
-				m_up_rate = std::int64_t(double(c[sent] - m_last_sent) / dt);
+				m_down_rate = std::int64_t(double(counters[recv] - m_last_recv) / dt);
+				m_up_rate = std::int64_t(double(counters[sent] - m_last_sent) / dt);
 			}
-			m_dht_nodes = c[nodes];
+			m_dht_nodes = counters[nodes];
 		}
-		m_last_recv = c[recv];
-		m_last_sent = c[sent];
+		m_last_recv = counters[recv];
+		m_last_sent = counters[sent];
 		m_last_stats = st->timestamp();
 	}
 	else if (auto const* l = lt::alert_cast<lt::listen_succeeded_alert>(a))
@@ -362,12 +345,140 @@ void engine::handle(lt::alert* a)
 		|| lt::alert_cast<lt::torrent_conflict_alert>(a) || lt::alert_cast<lt::alerts_dropped_alert>(a))
 	{
 		log("warn", a->what(), {{"detail", a->message()}});
+		if (auto const* e = lt::alert_cast<lt::torrent_error_alert>(a); e && e->handle.is_valid())
+			notice("error", to_id(e->handle.userdata()), e->handle.status(lt::torrent_handle::query_name).name);
+	}
+}
+
+void engine::notice(char const* kind, std::int64_t id, std::string name)
+{
+	std::lock_guard const lock(m_mutex);
+	m_notices.push_back({{"seq", ++m_notice_seq}, {"kind", kind}, {"id", id}, {"name", std::move(name)}});
+	if (m_notices.size() > 200) m_notices.pop_front();
+}
+
+json::object engine::notices(std::int64_t after)
+{
+	std::lock_guard const lock(m_mutex);
+	json::array items;
+	for (auto const& n : m_notices)
+		if (n.at("seq").as_int64() > after) items.push_back(n);
+	return {{"last", m_notice_seq}, {"items", std::move(items)}};
+}
+
+// The caller holds m_settings_mutex, or is the constructor.
+void engine::apply_peer_classes()
+{
+	if (!m_settings.flag("limit_local_peers"))
+	{
+		m_session->set_peer_class_filter(m_default_classes);
+		return;
+	}
+	lt::ip_filter all_limited;
+	std::uint32_t const global = 1u << static_cast<std::uint32_t>(lt::session::global_peer_class_id);
+	all_limited.add_rule(lt::make_address("0.0.0.0"), lt::make_address("255.255.255.255"), global);
+	all_limited.add_rule(lt::make_address("::"), lt::make_address("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"), global);
+	m_session->set_peer_class_filter(all_limited);
+}
+
+void engine::apply_schedule()
+{
+	std::lock_guard const lock(m_settings_mutex);
+	int const mode = m_settings.mode(local_time());
+	if (mode == m_mode) return;
+	m_session->apply_settings(m_settings.pack(mode == 1));
+	if (mode == 2) m_session->pause();
+	else if (m_mode == 2) m_session->resume();
+	log("info", "speed mode", {{"mode", mode}});
+	std::lock_guard const inner(m_mutex);
+	m_mode = mode;
+	for (auto const& [id, e] : m_torrents) m_changed.insert(id); // their state may read differently now
+}
+
+void engine::apply_seed_limits()
+{
+	std::int64_t ratio = 0, minutes = 0;
+	{
+		std::lock_guard const lock(m_settings_mutex);
+		ratio = m_settings.integer("seed_ratio_limit");
+		minutes = m_settings.integer("seed_time_limit");
+	}
+	if (ratio == 0 && minutes == 0) return;
+	std::vector<std::pair<std::int64_t, lt::torrent_handle>> reached;
+	{
+		std::lock_guard const lock(m_mutex);
+		for (auto const& [id, e] : m_torrents)
+		{
+			auto const& s = e.status;
+			if (!s.is_finished || !s.has_metadata || e.exempt || user_paused(s.flags)) continue;
+			// An own torrent was never downloaded; then its size counts.
+			std::int64_t const base = std::max<std::int64_t>(s.all_time_download, s.total_wanted);
+			auto seeding = std::chrono::duration_cast<std::chrono::seconds>(s.finished_duration);
+			// A torrent without traffic sends no updates, so add the time since the last one.
+			if (!(s.flags & lt::torrent_flags::paused) && m_mode != 2) seeding += std::chrono::duration_cast<std::chrono::seconds>(clk::now() - e.updated);
+			if ((ratio > 0 && base > 0 && double(s.all_time_upload) * 100 >= double(ratio) * double(base))
+				|| (minutes > 0 && seeding.count() >= minutes * 60))
+				reached.emplace_back(id, e.handle);
+		}
+	}
+	for (auto const& [id, h] : reached)
+	{
+		h.unset_flags(lt::torrent_flags::auto_managed);
+		h.pause(lt::torrent_handle::graceful_pause);
+		log("info", "seed limit reached", {{"id", id}});
+	}
+}
+
+void engine::scan_watch_dir()
+{
+	namespace fs = std::filesystem;
+	std::string dir;
+	{
+		std::lock_guard const lock(m_settings_mutex);
+		dir = m_settings.text("watch_dir");
+	}
+	if (dir.empty()) return;
+	std::error_code ec;
+	std::vector<fs::path> found;
+	for (auto i = fs::directory_iterator(dir, ec); !ec && i != fs::directory_iterator(); i.increment(ec))
+		if (auto const x = i->path().extension(); (x == ".torrent" || x == ".TORRENT") && i->is_regular_file(ec)) found.push_back(i->path());
+	for (auto const& file : found)
+	{
+		std::string suffix = ".added";
+		try
+		{
+			std::ifstream in(file, std::ios::binary);
+			std::string const body(std::istreambuf_iterator<char>(in), {});
+			add({{"torrent", encode_base64(body)}});
+		}
+		catch (api_error const& e)
+		{
+			if (e.code != "duplicate")
+			{
+				// It may still be copied.
+				if (++m_bad_files[file.string()] < 3) continue;
+				log("warn", "cannot add a file of the watched folder", {{"file", file.string()}, {"error", e.what()}});
+				suffix = ".invalid";
+			}
+		}
+		m_bad_files.erase(file.string());
+		fs::path target = file;
+		target += suffix;
+		fs::rename(file, target, ec);
+		if (ec) log("warn", "cannot rename a file of the watched folder", {{"file", file.string()}, {"error", ec.message()}});
 	}
 }
 
 void engine::tick()
 {
 	publish();
+	apply_schedule();
+	apply_seed_limits();
+	if (clk::now() >= m_next_scan)
+	{
+		m_next_scan = clk::now() + 5s;
+		scan_watch_dir();
+	}
 	m_session->post_torrent_updates();
 	m_session->post_session_stats();
 	if (clk::now() < m_next_save) return;
@@ -442,11 +553,12 @@ json::object engine::to_json(std::int64_t id, entry const& e) const
 	json::object o;
 	o["id"] = id;
 	o["name"] = s.name;
-	o["state"] = state_name(s);
+	o["state"] = state_name(s, m_mode == 2, e.on_disk);
 	o["error"] = s.errc ? json::value(s.errc.message()) : none;
 	o["info_hash_v1"] = s.info_hashes.has_v1() ? json::value(to_text(s.info_hashes.v1)) : none;
 	o["info_hash_v2"] = s.info_hashes.has_v2() ? json::value(to_text(s.info_hashes.v2)) : none;
 	o["save_path"] = s.save_path;
+	o["label"] = e.label;
 	o["has_metadata"] = s.has_metadata;
 	o["progress"] = s.progress_ppm / 1e6;
 	o["size"] = s.total_wanted;
@@ -460,6 +572,7 @@ json::object engine::to_json(std::int64_t id, entry const& e) const
 	o["seeds"] = s.num_seeds;
 	o["queue_position"] = static_cast<int>(s.queue_position);
 	o["sequential"] = bool(s.flags & lt::torrent_flags::sequential_download);
+	o["super_seeding"] = bool(s.flags & lt::torrent_flags::super_seeding);
 	o["added_at"] = std::int64_t(s.added_time);
 	o["completed_at"] = s.completed_time > 0 ? json::value(std::int64_t(s.completed_time)) : none;
 	return o;
@@ -475,6 +588,8 @@ json::object engine::status_locked() const
 	o["upload_rate"] = m_up_rate;
 	o["dht_nodes"] = m_dht_nodes;
 	o["listen_port"] = m_listen_port;
+	o["mode"] = m_mode == 0 ? "normal" : m_mode == 1 ? "limited" : "stopped";
+	o["ip_filter_rules"] = m_ip_rules;
 	return o;
 }
 
@@ -502,9 +617,31 @@ json::object engine::get(std::int64_t id)
 	return o;
 }
 
+lt::add_torrent_params engine::parse_source(json::object const& r)
+{
+	if (int(r.contains("magnet")) + int(r.contains("torrent")) + int(r.contains("url")) != 1)
+		throw api_error(400, "invalid_request", "give exactly one of \"magnet\", \"torrent\" and \"url\"");
+	std::string magnet = r.contains("magnet") ? text(r, "magnet") : "", body;
+	if (r.contains("torrent")) body = decode_base64(text(r, "torrent"));
+	if (r.contains("url"))
+	{
+		fetched got = fetch(text(r, "url"), fetch_via());
+		magnet = std::move(got.magnet);
+		body = std::move(got.body);
+	}
+	lt::error_code ec;
+	lt::add_torrent_params atp = magnet.empty() && !r.contains("magnet") ? lt::load_torrent_buffer(body, ec, {}) : lt::parse_magnet_uri(magnet, ec);
+	if (ec)
+	{
+		if (r.contains("url") && magnet.empty()) throw api_error(502, "invalid_torrent", "this address does not lead to a torrent file");
+		throw api_error(400, r.contains("torrent") ? "invalid_torrent" : "invalid_magnet", ec.message());
+	}
+	return atp;
+}
+
 json::object engine::inspect(json::object const& r)
 {
-	only_keys(r, {"magnet", "torrent"});
+	only_keys(r, {"magnet", "torrent", "url"});
 	lt::add_torrent_params const atp = parse_source(r);
 	lt::info_hash_t const ih = atp.ti ? atp.ti->info_hashes() : atp.info_hashes;
 	json::object o;
@@ -527,9 +664,10 @@ json::object engine::inspect(json::object const& r)
 	return o;
 }
 
-json::object engine::add(json::object const& r)
+json::object engine::add(json::object const& r, bool const complete)
 {
-	only_keys(r, {"magnet", "torrent", "save_path", "paused", "sequential", "file_priorities"});
+	only_keys(r, {"magnet", "torrent", "url", "save_path", "paused", "sequential", "file_priorities", "label"});
+	std::string const label = r.contains("label") ? text(r, "label") : "";
 	lt::add_torrent_params atp = parse_source(r);
 	{
 		std::lock_guard const lock(m_settings_mutex);
@@ -551,8 +689,10 @@ json::object engine::add(json::object const& r)
 			atp.file_priorities.push_back(lt::download_priority_t(std::uint8_t(integer(v, "file_priorities", 0, 7))));
 	}
 
+	if (complete) atp.flags |= lt::torrent_flags::seed_mode;
+
 	// The row comes first: a torrent that runs but is not stored would be lost at the next start.
-	std::int64_t const id = m_db.insert_torrent(lt::write_resume_data_buf(atp));
+	std::int64_t const id = m_db.insert_torrent(lt::write_resume_data_buf(atp), label);
 	atp.userdata = to_userdata(id);
 	lt::error_code ec;
 	lt::torrent_handle const h = m_session->add_torrent(std::move(atp), ec);
@@ -563,7 +703,10 @@ json::object engine::add(json::object const& r)
 		throw api_error(400, "cannot_add", ec.message());
 	}
 	{
-		entry e{h, h.status(), false};
+		entry e;
+		e.handle = h;
+		e.status = h.status();
+		e.label = label;
 		std::lock_guard const lock(m_mutex);
 		m_torrents.emplace(id, std::move(e));
 		m_changed.insert(id);
@@ -591,8 +734,9 @@ void engine::remove(std::int64_t id, bool delete_files)
 
 json::object engine::patch(std::int64_t id, json::object const& r)
 {
-	only_keys(r, {"paused", "sequential", "download_limit", "upload_limit", "queue", "save_path"});
-	auto const h = find(id).handle;
+	only_keys(r, {"paused", "sequential", "super_seeding", "download_limit", "upload_limit", "queue", "save_path", "label"});
+	entry const current = find(id);
+	auto const h = current.handle;
 	constexpr std::int64_t max = std::numeric_limits<int>::max();
 
 	// Validate everything before the first change.
@@ -604,7 +748,21 @@ json::object engine::patch(std::int64_t id, json::object const& r)
 	int const up = r.contains("upload_limit") ? integer(r.at("upload_limit"), "upload_limit", 0, max) : -1;
 	bool const sequential = r.contains("sequential") && boolean(r, "sequential");
 	bool const paused = r.contains("paused") && boolean(r, "paused");
+	bool const super_seeding = r.contains("super_seeding") && boolean(r, "super_seeding");
+	std::string const label = r.contains("label") ? text(r, "label") : "";
 
+	if (r.contains("label"))
+	{
+		m_db.set_label(id, label);
+		std::lock_guard const lock(m_mutex);
+		if (auto const i = m_torrents.find(id); i != m_torrents.end()) i->second.label = label;
+		m_changed.insert(id);
+	}
+	if (r.contains("super_seeding"))
+	{
+		if (super_seeding) h.set_flags(lt::torrent_flags::super_seeding);
+		else h.unset_flags(lt::torrent_flags::super_seeding);
+	}
 	if (r.contains("sequential"))
 	{
 		if (sequential) h.set_flags(lt::torrent_flags::sequential_download);
@@ -626,6 +784,13 @@ json::object engine::patch(std::int64_t id, json::object const& r)
 		}
 		else
 		{
+			if (current.status.is_finished && !current.exempt)
+			{
+				// Otherwise a seed limit would stop it again at once.
+				m_db.set_exempt(id, true);
+				std::lock_guard const lock(m_mutex);
+				if (auto const i = m_torrents.find(id); i != m_torrents.end()) i->second.exempt = true;
+			}
 			h.clear_error();
 			h.set_flags(lt::torrent_flags::auto_managed);
 			h.resume();
@@ -745,6 +910,26 @@ json::array engine::trackers(std::int64_t id)
 	return a;
 }
 
+std::int64_t engine::rss_interval()
+{
+	std::lock_guard const lock(m_settings_mutex);
+	return m_settings.integer("rss_interval");
+}
+
+fetch_options engine::fetch_via()
+{
+	std::lock_guard const lock(m_settings_mutex);
+	fetch_options o;
+	o.local_address = m_settings.text("listen_address");
+	if (std::string const type = m_settings.text("proxy_type"); type != "none")
+	{
+		o.proxy = (type == "socks5" ? "socks5h://" : "http://") + m_settings.text("proxy_host") + ":" + std::to_string(m_settings.integer("proxy_port"));
+		o.proxy_username = m_settings.text("proxy_username");
+		o.proxy_password = m_settings.text("proxy_password");
+	}
+	return o;
+}
+
 json::object engine::get_settings()
 {
 	std::lock_guard const lock(m_settings_mutex);
@@ -755,10 +940,22 @@ json::object engine::patch_settings(json::object const& r)
 {
 	std::lock_guard const lock(m_settings_mutex);
 	bool const had_pex = m_settings.pex();
-	m_settings.patch(r);
+	settings next = m_settings;
+	next.patch(r);
+	if (r.contains("ip_filter_file"))
+	{
+		// Also reads the same file again. Throws before anything has changed when it is unusable.
+		ip_list const list = next.text("ip_filter_file").empty() ? ip_list{} : read_ip_list(next.text("ip_filter_file"));
+		if (list.ignored) log("warn", "lines of the IP filter were ignored", {{"lines", list.ignored}});
+		m_session->set_ip_filter(list.filter);
+		std::lock_guard const inner(m_mutex);
+		m_ip_rules = list.rules;
+	}
+	m_settings = std::move(next);
 	std::string const saved = json::serialize(m_settings.values());
 	m_db.set("settings", {saved.begin(), saved.end()});
-	m_session->apply_settings(m_settings.pack());
+	m_session->apply_settings(m_settings.pack(m_settings.mode(local_time()) == 1)); // apply_schedule() does the rest
+	if (r.contains("limit_local_peers")) apply_peer_classes(); // counts for new connections
 	if (m_settings.pex() != had_pex)
 	{
 		std::vector<lt::torrent_handle> handles;

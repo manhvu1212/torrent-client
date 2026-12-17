@@ -94,6 +94,7 @@ function General({ torrent: x, act }: { torrent: Torrent; act: Act }) {
         <div><dt>{t('downloaded')}</dt><dd>{bytes(x.downloaded)}</dd></div>
         <div><dt>{t('uploaded')}</dt><dd>{bytes(x.uploaded)}</dd></div>
         <div><dt>{t('ratio')}</dt><dd>{decimal(x.downloaded || x.size ? x.uploaded / (x.downloaded || x.size) : 0, 2)}</dd></div>
+        {x.label && <div><dt>{t('label')}</dt><dd>{x.label}</dd></div>}
         <div><dt>{t('added')}</dt><dd>{date(x.added_at)}</dd></div>
         <div><dt>{t('completedAt')}</dt><dd>{date(x.completed_at) || '–'}</dd></div>
       </dl>
@@ -105,6 +106,7 @@ function General({ torrent: x, act }: { torrent: Torrent; act: Act }) {
         <Limit label={t('downloadLimit')} value={full?.download_limit ?? 0} onSave={v => change({ download_limit: v })} />
         <Limit label={t('uploadLimit')} value={full?.upload_limit ?? 0} onSave={v => change({ upload_limit: v })} />
         <label className="check"><input type="checkbox" checked={x.sequential} onChange={e => change({ sequential: e.target.checked })} />{t('sequential')}</label>
+        {x.progress >= 1 && <label className="check" title={t('superSeedingHelp')}><input type="checkbox" checked={x.super_seeding} onChange={e => change({ super_seeding: e.target.checked })} />{t('superSeeding')}</label>}
       </div>
       <p className="faint hash">{t('infoHash')}: {[x.info_hash_v1, x.info_hash_v2].filter(Boolean).join('  ·  ')}</p>
     </div>

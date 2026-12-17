@@ -5,6 +5,7 @@
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/ip/host_name.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -17,6 +18,8 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <vector>
 
 namespace asio = boost::asio;
@@ -33,12 +36,29 @@ using response = http::response<http::string_body>;
 constexpr auto tuple_awaitable = asio::as_tuple(asio::use_awaitable);
 constexpr std::uint64_t max_body = 32 * 1024 * 1024;
 
+// Where a connection came in.
+enum class entrance { local, network, remote };
+
 struct context
 {
+	asio::io_context& io;
 	engine& core;
+	rss& feeds;
+	creator& maker;
 	server_options options;
-	bool loopback = true;
+
+	// The second port, see open_remote().
+	std::mutex remote_mutex;
+	std::shared_ptr<tcp::acceptor> remote;
+	int remote_port = 0;
+	std::string remote_error;
+
+	context(asio::io_context& io_, engine& core_, rss& feeds_, creator& maker_, server_options options_)
+		: io(io_), core(core_), feeds(feeds_), maker(maker_), options(std::move(options_)) {}
 };
+
+void open_remote(std::shared_ptr<context> const& ctx);
+json::object remote_status(context& ctx);
 
 bool same_secret(std::string_view a, std::string_view b)
 {
@@ -56,9 +76,9 @@ bool has_token(context const& ctx, request const& r)
 }
 
 // A web page can point its own host name at 127.0.0.1 (DNS rebinding); its requests then carry that name.
-bool host_allowed(context const& ctx, request const& r)
+bool host_allowed(entrance const via, request const& r)
 {
-	if (!ctx.loopback) return true;
+	if (via != entrance::local) return true;
 	std::string_view host = r[http::field::host];
 	if (auto const colon = host.rfind(':'); colon != host.npos && host.find(']', colon) == host.npos) host = host.substr(0, colon);
 	return host == "127.0.0.1" || host == "localhost" || host == "[::1]";
@@ -108,8 +128,9 @@ std::int64_t parse_id(std::string_view s)
 }
 
 // Everything below /api/v1. `p` is the path without that prefix.
-response route(context& ctx, request const& r, std::vector<std::string_view> const& p, std::string_view query)
+response route(std::shared_ptr<context> const& shared, request const& r, std::vector<std::string_view> const& p, std::string_view query)
 {
+	context& ctx = *shared;
 	auto& e = ctx.core;
 	auto const method = r.method();
 	bool const get = method == http::verb::get, post = method == http::verb::post, patch = method == http::verb::patch;
@@ -119,7 +140,59 @@ response route(context& ctx, request const& r, std::vector<std::string_view> con
 
 	if (p.size() == 1 && p[0] == "status") return get ? ok(e.status()) : not_allowed();
 	if (p.size() == 1 && p[0] == "settings")
-		return get ? ok(e.get_settings()) : patch ? ok(e.patch_settings(body_of(r))) : not_allowed();
+	{
+		if (!patch) return get ? ok(e.get_settings()) : not_allowed();
+		json::object const changed = e.patch_settings(body_of(r));
+		open_remote(shared);
+		return ok(changed);
+	}
+	if (p.size() == 1 && p[0] == "remote") return get ? ok(remote_status(ctx)) : not_allowed();
+	if (p.size() == 1 && p[0] == "notices")
+	{
+		if (!get) return not_allowed();
+		constexpr std::string_view key = "after=";
+		std::string_view const after = query.substr(0, key.size()) == key ? query.substr(key.size()) : "";
+		if (!query.empty() && (after.empty() || after.size() > 18 || after.find_first_not_of("0123456789") != after.npos))
+			throw api_error(400, "invalid_request", "after must be a number");
+		return ok(e.notices(after.empty() ? 0 : std::stoll(std::string(after))));
+	}
+	if (p.size() == 1 && p[0] == "create")
+	{
+		if (get) return ok(ctx.maker.status());
+		if (post) return reply(r, http::status::accepted, ctx.maker.start(body_of(r)));
+		if (method != http::verb::delete_) return not_allowed();
+		ctx.maker.cancel();
+		return empty();
+	}
+	if (p.size() == 1 && p[0] == "rules")
+	{
+		if (get) return ok(ctx.feeds.rules());
+		if (method != http::verb::put) return not_allowed();
+		boost::system::error_code ec;
+		json::value const body = json::parse(r.body(), ec);
+		if (ec) throw api_error(400, "invalid_json", "the body must be a JSON array");
+		return ok(ctx.feeds.set_rules(body));
+	}
+	if (p.size() == 2 && p[0] == "rules" && p[1] == "test") return post ? ok(ctx.feeds.test(body_of(r))) : not_allowed();
+	if (!p.empty() && p[0] == "feeds" && p.size() <= 3)
+	{
+		if (p.size() == 1) return get ? ok(ctx.feeds.feeds()) : post ? reply(r, http::status::created, ctx.feeds.add_feed(body_of(r))) : not_allowed();
+		std::int64_t const id = parse_id(p[1]);
+		if (p.size() == 2)
+		{
+			if (patch) return ok(ctx.feeds.patch_feed(id, body_of(r)));
+			if (method != http::verb::delete_) return not_allowed();
+			ctx.feeds.remove_feed(id);
+			return empty();
+		}
+		if (p[2] == "items") return get ? ok(ctx.feeds.items(id)) : not_allowed();
+		if (p[2] == "refresh")
+		{
+			if (!post) return not_allowed();
+			ctx.feeds.refresh(id);
+			return empty();
+		}
+	}
 	if (p.size() == 1 && p[0] == "shutdown")
 	{
 		if (!post) return not_allowed();
@@ -197,11 +270,12 @@ response static_file(context const& ctx, request const& r, std::string_view targ
 	return res;
 }
 
-response respond(context& ctx, request const& r)
+response respond(std::shared_ptr<context> const& shared, request const& r, entrance const via)
 {
+	context& ctx = *shared;
 	try
 	{
-		if (!host_allowed(ctx, r)) return reply_error(r, 403, "bad_host", "unexpected Host header");
+		if (!host_allowed(via, r)) return reply_error(r, 403, "bad_host", "unexpected Host header");
 		std::string_view target = r.target(), query;
 		if (auto const q = target.find('?'); q != target.npos)
 		{
@@ -222,7 +296,7 @@ response respond(context& ctx, request const& r)
 		if (parts.size() < 2 || parts[1] != "v1") return reply_error(r, 404, "not_found", "no such resource");
 		if (!has_token(ctx, r)) return reply_error(r, 401, "unauthorized", "a valid bearer token is required");
 		parts.erase(parts.begin(), parts.begin() + 2);
-		return route(ctx, r, parts, query);
+		return route(shared, r, parts, query);
 	}
 	catch (api_error const& e) { return reply_error(r, e.status, e.code, e.what()); }
 	catch (lt::system_error const& e)
@@ -285,9 +359,9 @@ struct subscriber : std::enable_shared_from_this<subscriber>
 	}
 };
 
-asio::awaitable<void> serve_events(std::shared_ptr<context> ctx, beast::tcp_stream stream, request req)
+asio::awaitable<void> serve_events(std::shared_ptr<context> ctx, beast::tcp_stream stream, request req, entrance const via)
 {
-	if (!host_allowed(*ctx, req)) co_return;
+	if (!host_allowed(via, req)) co_return;
 	bool authorized = has_token(*ctx, req);
 	auto const s = std::make_shared<subscriber>(std::move(stream));
 	beast::get_lowest_layer(s->ws).expires_never();
@@ -330,7 +404,7 @@ asio::awaitable<void> serve_events(std::shared_ptr<context> ctx, beast::tcp_stre
 	s->close();
 }
 
-asio::awaitable<void> serve(std::shared_ptr<context> ctx, tcp::socket socket)
+asio::awaitable<void> serve(std::shared_ptr<context> ctx, tcp::socket socket, entrance const via)
 {
 	beast::tcp_stream stream(std::move(socket));
 	beast::flat_buffer buffer;
@@ -352,10 +426,10 @@ asio::awaitable<void> serve(std::shared_ptr<context> ctx, tcp::socket socket)
 		request req = parser.release();
 		if (websocket::is_upgrade(req) && req.target() == "/api/v1/events")
 		{
-			co_await serve_events(ctx, std::move(stream), std::move(req));
+			co_await serve_events(ctx, std::move(stream), std::move(req), via);
 			co_return;
 		}
-		response const res = respond(*ctx, req);
+		response const res = respond(ctx, req, via);
 		stream.expires_after(60s);
 		auto const [write_error, written] = co_await http::async_write(stream, res, tuple_awaitable);
 		if (write_error || !res.keep_alive()) break;
@@ -364,7 +438,18 @@ asio::awaitable<void> serve(std::shared_ptr<context> ctx, tcp::socket socket)
 	stream.socket().shutdown(tcp::socket::shutdown_send, ignored);
 }
 
-asio::awaitable<void> accept(std::shared_ptr<context> ctx, std::shared_ptr<tcp::acceptor> acceptor)
+// Home networks, and the range that overlay networks such as Tailscale use.
+bool is_private(asio::ip::address a)
+{
+	if (a.is_v6() && a.to_v6().is_v4_mapped()) a = asio::ip::make_address_v4(asio::ip::v4_mapped, a.to_v6());
+	if (a.is_loopback()) return true;
+	if (a.is_v6()) return a.to_v6().is_link_local() || (a.to_v6().to_bytes()[0] & 0xfe) == 0xfc;
+	auto const b = a.to_v4().to_bytes();
+	return b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] < 32) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254)
+		|| (b[0] == 100 && b[1] >= 64 && b[1] < 128);
+}
+
+asio::awaitable<void> accept(std::shared_ptr<context> ctx, std::shared_ptr<tcp::acceptor> acceptor, entrance const via)
 {
 	for (;;)
 	{
@@ -378,16 +463,80 @@ asio::awaitable<void> accept(std::shared_ptr<context> ctx, std::shared_ptr<tcp::
 			co_await pause.async_wait(tuple_awaitable);
 			continue;
 		}
-		asio::co_spawn(strand, serve(ctx, std::move(socket)), [](std::exception_ptr e) {
+		if (via == entrance::remote)
+		{
+			// The connection is not encrypted, so it is only offered where the home network ends.
+			boost::system::error_code gone;
+			auto const peer = socket.remote_endpoint(gone);
+			if (gone || !is_private(peer.address())) continue;
+		}
+		asio::co_spawn(strand, serve(ctx, std::move(socket), via), [](std::exception_ptr e) {
 			try { if (e) std::rethrow_exception(e); }
 			catch (std::exception const& x) { log("error", "connection failed", {{"error", x.what()}}); }
 		});
 	}
 }
 
+// Makes the second port match the settings.
+void open_remote(std::shared_ptr<context> const& ctx)
+{
+	json::object const s = ctx->core.get_settings();
+	int const wanted = s.at("remote_enabled").as_bool() ? int(s.at("remote_port").as_int64()) : 0;
+	std::lock_guard const lock(ctx->remote_mutex);
+	if (wanted == ctx->remote_port && (ctx->remote || !wanted)) return;
+	if (ctx->remote) asio::post(ctx->remote->get_executor(), [old = ctx->remote] { boost::system::error_code ignored; old->close(ignored); });
+	ctx->remote.reset();
+	ctx->remote_port = wanted;
+	ctx->remote_error.clear();
+	if (!wanted) return;
+	try
+	{
+		auto const acceptor = std::make_shared<tcp::acceptor>(asio::make_strand(ctx->io));
+		acceptor->open(tcp::v4());
+#ifndef _WIN32
+		acceptor->set_option(tcp::acceptor::reuse_address(true));
+#endif
+		acceptor->bind({tcp::v4(), static_cast<unsigned short>(wanted)});
+		acceptor->listen();
+		ctx->remote = acceptor;
+		asio::co_spawn(acceptor->get_executor(), accept(ctx, acceptor, entrance::remote), asio::detached);
+		log("info", "other devices can connect", {{"port", wanted}});
+	}
+	catch (boost::system::system_error const& e)
+	{
+		ctx->remote_error = e.code().message();
+		log("warn", "cannot open the port for other devices", {{"port", wanted}, {"error", ctx->remote_error}});
+	}
+}
+
+json::object remote_status(context& ctx)
+{
+	json::array addresses;
+	{
+		std::lock_guard const lock(ctx.remote_mutex);
+		json::object o{{"open", ctx.remote != nullptr}, {"error", ctx.remote_error.empty() ? json::value(nullptr) : json::value(ctx.remote_error)}};
+		if (!ctx.remote)
+		{
+			o["addresses"] = std::move(addresses);
+			return o;
+		}
+	}
+	boost::system::error_code ec;
+	tcp::resolver resolver(ctx.io);
+	int const port = ctx.remote_port;
+	std::set<std::string> seen;
+	for (auto const& r : resolver.resolve(tcp::v4(), asio::ip::host_name(ec), "", ec))
+	{
+		auto const a = r.endpoint().address();
+		if (is_private(a) && !a.is_loopback() && seen.insert(a.to_string()).second)
+			addresses.push_back(json::value("http://" + a.to_string() + ":" + std::to_string(port)));
+	}
+	return {{"open", true}, {"error", nullptr}, {"addresses", std::move(addresses)}};
+}
+
 } // namespace
 
-tcp::endpoint start_server(asio::io_context& io, engine& e, server_options options)
+tcp::endpoint start_server(asio::io_context& io, engine& e, rss& feeds, creator& maker, server_options options)
 {
 	auto const acceptor = std::make_shared<tcp::acceptor>(io);
 	acceptor->open(options.listen.protocol());
@@ -398,7 +547,8 @@ tcp::endpoint start_server(asio::io_context& io, engine& e, server_options optio
 	acceptor->bind(options.listen);
 	acceptor->listen();
 	tcp::endpoint const bound = acceptor->local_endpoint();
-	auto const ctx = std::make_shared<context>(context{e, std::move(options), bound.address().is_loopback()});
-	asio::co_spawn(io, accept(ctx, acceptor), asio::detached);
+	auto const ctx = std::make_shared<context>(io, e, feeds, maker, std::move(options));
+	asio::co_spawn(io, accept(ctx, acceptor, bound.address().is_loopback() ? entrance::local : entrance::network), asio::detached);
+	open_remote(ctx);
 	return bound;
 }

@@ -71,6 +71,16 @@ try {
   let w = await page()
   await until('page', () => w.js(`!!document.querySelector('.toolbar')`))
   step(`window ready after ${Date.now() - t} ms`)
+  // "Start together with Windows": on, seen in the registry, and off again.
+  const run = () => ps(`(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').'Torrent Client'`)
+  const runBefore = run()
+  if (!runBefore) {
+    await w.js(`void (location.href = 'tcshell:autostart?on')`)
+    await until('autostart on', () => run().includes('torrent-client.exe') && run().includes('--hidden'))
+    await w.js(`void (location.href = 'tcshell:autostart?off')`)
+    await until('autostart off', () => !run())
+    step('start together with Windows can be switched on and off')
+  }
   assert.equal(await w.js('location.hash'), '')
 
   const magnet = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=From%20Windows'

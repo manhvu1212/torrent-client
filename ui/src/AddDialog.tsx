@@ -1,18 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, fileToSource, type Inspection, type NewTorrent, type Source } from './api'
+import { api, fileToSource, linksIn, type Inspection, type NewTorrent, type Source } from './api'
 import { bytes, t } from './i18n'
-import { Dialog } from './parts'
-import { inShell, pickFolder } from './shell'
+import { Dialog, FolderInput, LabelInput } from './parts'
 
-const label = (s: Source) => ('magnet' in s ? s.magnet : s.name)
+const label = (s: Source) => ('magnet' in s ? s.magnet : 'url' in s ? s.url : s.name)
 
 interface Item { source: Source; info: Inspection | null; error: string | null }
 
 export function AddDialog({ initial, onClose }: { initial: Source[]; onClose: () => void }) {
-  const [links, setLinks] = useState(initial.filter(s => 'magnet' in s).map(label).join('\n'))
+  const [links, setLinks] = useState(initial.filter(s => !('torrent' in s)).map(label).join('\n'))
   const [files, setFiles] = useState<Source[]>(initial.filter(s => 'torrent' in s))
   const [items, setItems] = useState<Item[]>([])
   const [folder, setFolder] = useState('')
+  const [label_, setLabel] = useState('')
   const [paused, setPaused] = useState(false)
   const [sequential, setSequential] = useState(false)
   const [skipped, setSkipped] = useState<ReadonlySet<number>>(new Set())
@@ -25,13 +25,12 @@ export function AddDialog({ initial, onClose }: { initial: Source[]; onClose: ()
   useEffect(() => {
     let stale = false
     const timer = setTimeout(async () => {
-      const magnets = [...new Set(links.split(/\n|\s+(?=magnet:)/).map(x => x.trim()).filter(Boolean))].map(magnet => ({ magnet }))
-      const next = await Promise.all([...files, ...magnets].map(async (source): Promise<Item> => {
+      const next = await Promise.all([...files, ...linksIn(links)].map(async (source): Promise<Item> => {
         try { return { source, info: await api.inspect(source), error: null } }
         catch (e) { return { source, info: null, error: (e as Error).message } }
       }))
       if (!stale) { setItems(next); setSkipped(new Set()) }
-    }, 250)
+    }, 400)
     return () => { stale = true; clearTimeout(timer) }
   }, [links, files])
 
@@ -42,7 +41,7 @@ export function AddDialog({ initial, onClose }: { initial: Source[]; onClose: ()
 
   async function add() {
     setBusy(true)
-    const options: NewTorrent = { save_path: folder, paused, sequential }
+    const options: NewTorrent = { save_path: folder, paused, sequential, label: label_.trim() }
     if (single && skipped.size) {
       options.file_priorities = Array(Math.max(...single.files.map(f => f.index)) + 1).fill(4)
       for (const i of skipped) options.file_priorities![i] = 0
@@ -101,11 +100,9 @@ export function AddDialog({ initial, onClose }: { initial: Source[]; onClose: ()
           )}
 
           <label>{t('saveTo')}
-            <span className="with-button">
-              <input value={folder} spellCheck={false} onChange={e => setFolder(e.target.value)} />
-              {inShell && <button type="button" onClick={() => void pickFolder(folder).then(p => { if (p) setFolder(p) })}>{t('browse')}</button>}
-            </span>
+            <FolderInput value={folder} onChange={setFolder} />
           </label>
+          <label>{t('label')}<LabelInput value={label_} onChange={setLabel} /></label>
           <label className="check"><input type="checkbox" checked={paused} onChange={e => setPaused(e.target.checked)} />{t('startPaused')}</label>
           <label className="check"><input type="checkbox" checked={sequential} onChange={e => setSequential(e.target.checked)} />{t('sequential')}</label>
         </div>

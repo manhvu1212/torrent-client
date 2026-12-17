@@ -2,6 +2,7 @@
 
 #include "common.hpp"
 
+#include <ctime>
 #include <libtorrent/settings_pack.hpp>
 
 // User settings. Kept as one validated JSON object: the same shape in the API and in the database.
@@ -16,9 +17,15 @@ public:
 	json::object const& values() const { return m_values; }
 	// What clients see: the proxy password is replaced by "proxy_password_set".
 	json::object public_values() const;
-	lt::settings_pack pack() const;
+	// With the limits for `limited` hours instead of the normal ones.
+	lt::settings_pack pack(bool limited) const;
+	// What the schedule says for a local time: 0 = normal, 1 = limited, 2 = stopped. Without a schedule 0 or 1.
+	int mode(std::tm const& local) const;
 
 	std::string download_dir() const { return std::string(m_values.at("download_dir").as_string()); }
+	std::int64_t integer(char const* key) const { return m_values.at(key).as_int64(); }
+	bool flag(char const* key) const { return m_values.at(key).as_bool(); }
+	std::string text(char const* key) const { return std::string(m_values.at(key).as_string()); }
 	bool pex() const { return m_values.at("pex").as_bool(); }
 
 private:

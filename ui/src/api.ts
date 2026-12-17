@@ -23,6 +23,8 @@ export interface Torrent {
   seeds: number
   queue_position: number
   sequential: boolean
+  super_seeding: boolean
+  label: string
   added_at: number
   completed_at: number | null
   download_limit?: number
@@ -37,6 +39,8 @@ export interface Status {
   upload_rate: number
   dht_nodes: number
   listen_port: number
+  mode: 'normal' | 'limited' | 'stopped'
+  ip_filter_rules: number
 }
 
 export interface TorrentFile { index: number; path: string; size: number; done: number; priority: number }
@@ -48,11 +52,18 @@ export interface Tracker { url: string; tier: number; state: 'waiting' | 'updati
 export interface Pieces { count: number; piece_size: number; have: string }
 export interface Inspection { name: string; size: number | null; duplicate: boolean; files: { index: number; path: string; size: number }[] }
 export type Settings = Record<string, string | number | boolean>
+export interface Feed { id: number; url: string; title: string; checked_at: number; error: string | null; updating: boolean }
+export interface FeedItem { id: number; title: string; url: string; published: number; added: boolean; error: string | null }
+export interface Rule {
+  name: string; enabled: boolean; filter: string; feeds: number[]; label: string; save_path: string; paused: boolean; once_per_episode: boolean
+}
+export interface Creation { state: 'idle' | 'running' | 'done' | 'failed'; name: string | null; progress: number | null; error: string | null; torrent: string | null }
+export interface Remote { open: boolean; error: string | null; addresses: string[] }
 
 /** Where a new torrent comes from. `torrent` is the file as base64. */
-export type Source = { magnet: string } | { torrent: string; name: string }
+export type Source = { magnet: string } | { url: string } | { torrent: string; name: string }
 
-export interface NewTorrent { save_path?: string; paused?: boolean; sequential?: boolean; file_priorities?: number[] }
+export interface NewTorrent { save_path?: string; paused?: boolean; sequential?: boolean; file_priorities?: number[]; label?: string }
 
 const TOKEN = 'token'
 
@@ -83,7 +94,12 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T
 }
 
-const source = (s: Source) => ('magnet' in s ? { magnet: s.magnet } : { torrent: s.torrent })
+const source = (s: Source) => ('torrent' in s ? { torrent: s.torrent } : s)
+
+/** Magnet links and web addresses in a text, one per line or separated by spaces. */
+export const linksIn = (text: string): Source[] =>
+  [...new Set(text.split(/\n|\s+(?=magnet:|https?:\/\/)/).map(x => x.trim()).filter(Boolean))]
+    .map(x => (/^https?:\/\//i.test(x) ? { url: x } : { magnet: x }))
 
 export const api = {
   inspect: (s: Source) => call<Inspection>('POST', '/inspect', source(s)),
@@ -98,6 +114,18 @@ export const api = {
   peers: (id: number) => call<Peer[]>('GET', `/torrents/${id}/peers`),
   trackers: (id: number) => call<Tracker[]>('GET', `/torrents/${id}/trackers`),
   pieces: (id: number) => call<Pieces>('GET', `/torrents/${id}/pieces`),
+  feeds: () => call<Feed[]>('GET', '/feeds'),
+  addFeed: (url: string) => call<Feed>('POST', '/feeds', { url }),
+  removeFeed: (id: number) => call<void>('DELETE', `/feeds/${id}`),
+  refreshFeed: (id: number) => call<void>('POST', `/feeds/${id}/refresh`),
+  feedItems: (id: number) => call<FeedItem[]>('GET', `/feeds/${id}/items`),
+  rules: () => call<Rule[]>('GET', '/rules'),
+  setRules: (rules: Rule[]) => call<Rule[]>('PUT', '/rules', rules),
+  testFilter: (filter: string) => call<string[]>('POST', '/rules/test', { filter }),
+  creation: () => call<Creation>('GET', '/create'),
+  create: (request: Record<string, unknown>) => call<Creation>('POST', '/create', request),
+  cancelCreation: () => call<void>('DELETE', '/create'),
+  remote: () => call<Remote>('GET', '/remote'),
   settings: () => call<Settings>('GET', '/settings'),
   patchSettings: (change: Settings) => call<Settings>('PATCH', '/settings', change),
 }

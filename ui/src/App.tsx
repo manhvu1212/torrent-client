@@ -1,9 +1,11 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { AddDialog } from './AddDialog'
-import { api, fileToSource, setToken, type Source, type Torrent } from './api'
+import { api, fileToSource, linksIn, setToken, type Source, type Torrent } from './api'
+import { CreateDialog } from './CreateDialog'
 import { Details } from './Details'
 import { rate, t, type Key } from './i18n'
-import { Dialog, Icon } from './parts'
+import { copy, Dialog, Icon, LabelInput } from './parts'
+import { Rss } from './Rss'
 import { SettingsDialog } from './SettingsDialog'
 import { inShell, onOpen, reveal } from './shell'
 import { connect, useLive } from './store'
@@ -58,6 +60,10 @@ function TokenGate() {
 function Main() {
   const { torrents, status, connection } = useLive()
   const [filter, setFilter] = useState<Key>('all')
+  const [label, setLabel] = useState<string | null>(null) // instead of the filter
+  const [rss, setRss] = useState(false) // the feeds instead of the list
+  const [creating, setCreating] = useState(false)
+  const [labelling, setLabelling] = useState(false)
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<Sort>({ key: 'added', descending: true })
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set())
@@ -71,10 +77,15 @@ function Main() {
   const query = useDeferredValue(search.trim().toLowerCase())
   const all = useMemo(() => [...torrents.values()], [torrents])
   const counts = useMemo(() => Object.fromEntries(filters.map(f => [f.key, all.filter(f.test).length])), [all])
+  const labels = useMemo(() => {
+    const n = new Map<string, number>()
+    for (const x of all) if (x.label) n.set(x.label, (n.get(x.label) ?? 0) + 1)
+    return [...n].sort(([a], [b]) => a.localeCompare(b))
+  }, [all])
   const list = useMemo(() => {
-    const test = filters.find(f => f.key === filter)!.test
+    const test = label !== null ? (x: Torrent) => x.label === label : filters.find(f => f.key === filter)!.test
     return sortTorrents(all.filter(x => test(x) && (!query || x.name.toLowerCase().includes(query))), sort)
-  }, [all, filter, query, sort])
+  }, [all, filter, label, query, sort])
   const selection = useMemo(() => new Set([...selected].filter(id => torrents.has(id))), [selected, torrents])
   const chosen = useMemo(() => [...selection].map(id => torrents.get(id)!), [selection, torrents])
   const first = chosen.length === 1 ? chosen[0]! : null
@@ -99,8 +110,7 @@ function Main() {
   useEffect(() => {
     const paste = (e: ClipboardEvent) => {
       if ((e.target as Element).closest?.('input, textarea, dialog')) return
-      const links = (e.clipboardData?.getData('text') ?? '').split(/\n|\s+(?=magnet:)/).map(x => x.trim()).filter(x => x.startsWith('magnet:'))
-      open(links.map(magnet => ({ magnet })))
+      open(linksIn(e.clipboardData?.getData('text') ?? '').filter(s => 'magnet' in s && s.magnet.startsWith('magnet:')))
     }
     document.addEventListener('paste', paste)
     return () => document.removeEventListener('paste', paste)
@@ -124,7 +134,8 @@ function Main() {
     canResume ? [t('resume'), () => void pause(false)] : null,
     canPause ? [t('pause'), () => void pause(true)] : null,
     inShell && first ? [t('openFolder'), () => reveal(`${first.save_path}/${first.has_metadata ? first.name : ''}`)] : null,
-    first ? [t('copyMagnet'), () => void navigator.clipboard.writeText(magnetOf(first)).then(() => setToast({ text: t('copied'), bad: false }))] : null,
+    first ? [t('copyMagnet'), () => void copy(magnetOf(first)).then(() => setToast({ text: t('copied'), bad: false }))] : null,
+    [t('setLabel'), () => setLabelling(true)],
     [t('queueTop'), () => void each(id => api.patch(id, { queue: 'top' }))],
     [t('queueBottom'), () => void each(id => api.patch(id, { queue: 'bottom' }))],
     [t('reannounce'), () => void each(api.reannounce)],
@@ -139,6 +150,7 @@ function Main() {
         <button disabled={!canResume} onClick={() => void pause(false)}><Icon name="resume" />{t('resume')}</button>
         <button disabled={!canPause} onClick={() => void pause(true)}><Icon name="pause" />{t('pause')}</button>
         <button disabled={!selection.size} onClick={() => setRemoving(true)}><Icon name="remove" />{t('remove')}</button>
+        <button onClick={() => setCreating(true)}><Icon name="create" />{t('create')}</button>
         <label className="search"><Icon name="search" />
           <input type="search" value={search} placeholder={t('search')} aria-label={t('search')} onChange={e => setSearch(e.target.value)} />
         </label>
@@ -147,21 +159,30 @@ function Main() {
 
       <nav aria-label={t('status')}>
         {filters.map(f => (
-          <button key={f.key} aria-current={filter === f.key} onClick={() => { setFilter(f.key); setSelected(new Set()) }}>
+          <button key={f.key} aria-current={!rss && label === null && filter === f.key} onClick={() => { setRss(false); setLabel(null); setFilter(f.key); setSelected(new Set()) }}>
             <span>{t(f.key)}</span><span className="count">{counts[f.key] || ''}</span>
           </button>
         ))}
+        {labels.length > 0 && <h2>{t('labels')}</h2>}
+        {labels.map(([name, n]) => (
+          <button key={name} aria-current={!rss && label === name} onClick={() => { setRss(false); setLabel(name); setSelected(new Set()) }}>
+            <span className="nav-label"><Icon name="tag" />{name}</span><span className="count">{n}</span>
+          </button>
+        ))}
+        <button className="nav-rss" aria-current={rss} onClick={() => { setRss(true); setSelected(new Set()) }}>
+          <span className="nav-label"><Icon name="rss" />RSS</span>
+        </button>
       </nav>
 
       <main>
-        {list.length > 0
+        {rss ? <Rss act={act} onAdd={open} /> : list.length > 0
           ? <TorrentTable list={list} selection={selection} onSelect={setSelected} sort={sort} onSort={setSort}
               onMenu={(x, y) => setMenu({ x, y })} onRemove={() => setRemoving(true)} onToggle={() => void pause(!canResume)} />
           : <div className="center empty">{all.length
               ? <p className="faint">{t('noMatch')}</p>
               : <><h1>{t('emptyTitle')}</h1><p className="faint">{t('emptyText')}</p></>}
             </div>}
-        {first && <Details torrent={first} act={act} />}
+        {!rss && first && <Details torrent={first} act={act} />}
       </main>
 
       <footer className="statusbar">
@@ -170,6 +191,9 @@ function Main() {
               <span className="rate"><Icon name="down" />{rate(status!.download_rate) || '0 B/s'}</span>
               <span className="rate"><Icon name="up" />{rate(status!.upload_rate) || '0 B/s'}</span>
               {selection.size > 1 && <span>{t('torrentsSelected', { n: selection.size })}</span>}
+              <button className={`mode is-${status!.mode}`} title={t('modeHelp')} onClick={() => void act(async () => { await api.patchSettings({ alt_speed: !(await api.settings()).alt_speed }) })}>
+                {t(`mode_${status!.mode}`)}
+              </button>
               <span className="spacer" />
               <span className="faint">{t('dhtNodes', { n: status!.dht_nodes })}</span>
               <span className={status!.listen_port ? 'faint' : 'bad'}>{status!.listen_port ? t('port', { n: status!.listen_port }) : t('portClosed')}</span>
@@ -184,6 +208,9 @@ function Main() {
       {dragging && <div className="drop-target">{t('emptyText')}</div>}
       {toast && <div className={`toast ${toast.bad ? 'bad' : ''}`} role="status">{toast.text}</div>}
       {adding && <AddDialog key={adding.length} initial={adding} onClose={() => setAdding(null)} />}
+      {creating && <CreateDialog onClose={() => setCreating(false)} />}
+      {labelling && selection.size > 0 && <LabelDialog initial={chosen[0]!.label} onClose={() => setLabelling(false)}
+        onSave={text => { setLabelling(false); void each(id => api.patch(id, { label: text })) }} />}
       {settings && <SettingsDialog onClose={() => setSettings(false)} />}
       {removing && selection.size > 0 && (
         <RemoveDialog torrents={chosen} onClose={() => setRemoving(false)}
@@ -213,6 +240,18 @@ function Menu({ at, items, onClose }: { at: { x: number; y: number }; items: [st
       }}>
       {items.map(([text, action]) => <button key={text} role="menuitem" onClick={() => { onClose(); action() }}>{text}</button>)}
     </div>
+  )
+}
+
+function LabelDialog({ initial, onClose, onSave }: { initial: string; onClose: () => void; onSave: (label: string) => void }) {
+  const [value, setValue] = useState(initial)
+  return (
+    <Dialog title={t('setLabel')} onClose={onClose}>
+      <form onSubmit={e => { e.preventDefault(); onSave(value.trim()) }}>
+        <div className="dialog-body"><label>{t('label')}<LabelInput value={value} onChange={setValue} autoFocus /></label><p className="faint">{t('labelHelp')}</p></div>
+        <footer><button type="button" onClick={onClose}>{t('cancel')}</button><button className="primary">{t('save')}</button></footer>
+      </form>
+    </Dialog>
   )
 }
 

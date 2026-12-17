@@ -22,13 +22,21 @@ std::map<std::string, int_range> const int_keys{
 	{"active_limit", {-1, int_max}},
 	{"max_connections", {2, int_max}},
 	{"proxy_port", {0, 65535}},
+	{"alt_download_rate_limit", {0, int_max}}, // used in limited hours and while alt_speed is on
+	{"alt_upload_rate_limit", {0, int_max}},
+	{"seed_ratio_limit", {0, 1000000}}, // percent, 0 = no limit
+	{"seed_time_limit", {0, int_max}}, // minutes, 0 = no limit
+	{"rss_interval", {0, 10080}}, // minutes, 0 = only by hand
+	{"remote_port", {1, 65535}},
 };
-std::set<std::string> const bool_keys{"dht", "lsd", "pex", "utp", "port_forwarding", "proxy_peers"};
+std::set<std::string> const bool_keys{"dht", "lsd", "pex", "utp", "port_forwarding", "proxy_peers", "alt_speed", "schedule_enabled", "remote_enabled",
+	"limit_local_peers"};
 std::map<std::string, std::set<std::string>> const enum_keys{
 	{"encryption", {"preferred", "required", "disabled"}},
 	{"proxy_type", {"none", "socks5", "http"}},
 };
-std::set<std::string> const text_keys{"download_dir", "listen_address", "proxy_host", "proxy_username", "proxy_password"};
+std::set<std::string> const text_keys{"download_dir", "listen_address", "proxy_host", "proxy_username", "proxy_password", "schedule",
+	"watch_dir", "ip_filter_file"};
 
 [[noreturn]] void invalid(std::string const& key, std::string const& why)
 { throw api_error(400, "invalid_setting", key + ": " + why); }
@@ -53,6 +61,12 @@ void check(std::string const& key, json::value const& v)
 		if (!v.is_string()) invalid(key, "must be a string");
 		if (key == "download_dir" && !std::filesystem::path(std::string(v.get_string())).is_absolute())
 			invalid(key, "must be an absolute path");
+		if ((key == "watch_dir" || key == "ip_filter_file") && !v.get_string().empty()
+			&& !std::filesystem::path(std::string(v.get_string())).is_absolute())
+			invalid(key, "must be empty or an absolute path");
+		if (key == "schedule" && (v.get_string().size() != 7 * 24
+			|| std::string_view(v.get_string()).find_first_not_of("012") != std::string_view::npos))
+			invalid(key, "must be 168 digits, one per hour from Monday 0:00: 0 = normal, 1 = limited, 2 = stopped");
 		boost::system::error_code ec;
 		if (key == "listen_address" && !v.get_string().empty()) boost::asio::ip::make_address(std::string(v.get_string()), ec);
 		if (ec) invalid(key, "must be empty or an IP address");
@@ -84,7 +98,20 @@ settings::settings(json::object const& saved, std::string const& default_downloa
 		{"proxy_port", 0},
 		{"proxy_username", ""},
 		{"proxy_password", ""},
-		{"proxy_peers", true}}
+		{"proxy_peers", true},
+		{"limit_local_peers", false},
+		{"alt_speed", false},
+		{"alt_download_rate_limit", 1024 * 1024},
+		{"alt_upload_rate_limit", 256 * 1024},
+		{"schedule_enabled", false},
+		{"schedule", std::string(7 * 24, '0')},
+		{"seed_ratio_limit", 0},
+		{"seed_time_limit", 0},
+		{"watch_dir", ""},
+		{"ip_filter_file", ""},
+		{"rss_interval", 30},
+		{"remote_enabled", false},
+		{"remote_port", 7117}}
 {
 	// A value that another version wrote must not stop the start.
 	for (auto const& kv : saved)
@@ -110,7 +137,14 @@ json::object settings::public_values() const
 	return v;
 }
 
-lt::settings_pack settings::pack() const
+int settings::mode(std::tm const& local) const
+{
+	int const now = flag("schedule_enabled")
+		? m_values.at("schedule").as_string()[std::size_t((local.tm_wday + 6) % 7 * 24 + local.tm_hour)] - '0' : 0;
+	return now == 0 && flag("alt_speed") ? 1 : now;
+}
+
+lt::settings_pack settings::pack(bool const limited) const
 {
 	using sp = lt::settings_pack;
 	auto integer = [&](char const* k) { return int(m_values.at(k).as_int64()); };
@@ -136,8 +170,8 @@ lt::settings_pack settings::pack() const
 	if (address.empty()) p.set_str(sp::listen_interfaces, "0.0.0.0:" + port + ",[::]:" + port);
 	else p.set_str(sp::listen_interfaces, (address.find(':') == address.npos ? address : "[" + address + "]") + ":" + port);
 	p.set_str(sp::outgoing_interfaces, address);
-	p.set_int(sp::download_rate_limit, integer("download_rate_limit"));
-	p.set_int(sp::upload_rate_limit, integer("upload_rate_limit"));
+	p.set_int(sp::download_rate_limit, integer(limited ? "alt_download_rate_limit" : "download_rate_limit"));
+	p.set_int(sp::upload_rate_limit, integer(limited ? "alt_upload_rate_limit" : "upload_rate_limit"));
 	p.set_int(sp::active_downloads, integer("active_downloads"));
 	p.set_int(sp::active_seeds, integer("active_seeds"));
 	p.set_int(sp::active_limit, integer("active_limit"));

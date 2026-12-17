@@ -5,9 +5,12 @@ import type { Source } from './api'
 
 export const inShell = sessionStorage.getItem('shell') === '1'
 
+export interface ShellInfo { autostart: boolean }
+export let shellInfo: ShellInfo | null = null
+
 declare global {
   interface Window {
-    shell: { open(sources: Source[]): void; folder(path: string | null): void }
+    shell: { open(sources: Source[]): void; folder(path: string | null): void; info(info: ShellInfo): void }
   }
 }
 
@@ -19,6 +22,7 @@ window.shell = {
   // Can arrive before the page is ready.
   open: sources => { if (openHandler) openHandler(sources); else waiting.push(...sources) },
   folder: path => { folderHandler?.(path); folderHandler = null },
+  info: info => { shellInfo = info },
 }
 
 export function onOpen(handler: (sources: Source[]) => void) {
@@ -32,6 +36,13 @@ const ask = (command: string, argument: string) => { location.href = `tcshell:${
 /** Shows the file or folder in the file manager. */
 export const reveal = (path: string) => ask('reveal', path)
 
-export function pickFolder(current: string): Promise<string | null> {
-  return new Promise(resolve => { folderHandler = resolve; ask('pick-folder', current) })
+const pick = (command: string, current: string) =>
+  new Promise<string | null>(resolve => { folderHandler = resolve; ask(command, current) })
+export const pickFolder = (current: string) => pick('pick-folder', current)
+export const pickFile = (current: string) => pick('pick-file', current)
+
+/** Start together with Windows, without a window. */
+export function setAutostart(on: boolean) {
+  if (shellInfo) shellInfo.autostart = on
+  ask('autostart', on ? 'on' : 'off')
 }

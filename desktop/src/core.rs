@@ -22,8 +22,26 @@ impl Api {
         Some(Api { url: v["url"].as_str()?.into(), token: v["token"].as_str()?.into() })
     }
 
+    /// Reads a JSON resource.
+    pub fn get(&self, path: &str) -> io::Result<serde_json::Value> {
+        let mut stream = self.send("GET", path)?;
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer)?; // the core closes the connection after the answer
+        let body = answer.windows(4).position(|w| w == b"\r\n\r\n").map(|i| &answer[i + 4..]);
+        if !answer.starts_with(b"HTTP/1.1 200") {
+            return Err(io::Error::other("the core refused a request"));
+        }
+        serde_json::from_slice(body.unwrap_or_default()).map_err(io::Error::other)
+    }
+
     /// Sends a request without a body and returns the HTTP status.
     pub fn request(&self, method: &str, path: &str) -> io::Result<u16> {
+        let mut head = [0; 12]; // "HTTP/1.1 200"
+        self.send(method, path)?.read_exact(&mut head)?;
+        std::str::from_utf8(&head[9..]).ok().and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::other("not HTTP"))
+    }
+
+    fn send(&self, method: &str, path: &str) -> io::Result<TcpStream> {
         let host = self.url.trim_start_matches("http://");
         let address = host.parse().map_err(|_| io::Error::other("bad address in api.json"))?;
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))?;
@@ -33,9 +51,7 @@ impl Api {
             "{method} /api/v1{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             self.token
         )?;
-        let mut head = [0; 12]; // "HTTP/1.1 200"
-        stream.read_exact(&mut head)?;
-        std::str::from_utf8(&head[9..]).ok().and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::other("not HTTP"))
+        Ok(stream)
     }
 
     fn is_alive(&self) -> bool {

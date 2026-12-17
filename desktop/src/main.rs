@@ -24,7 +24,9 @@ use tauri::{
     webview::PageLoadEvent,
     AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_notification::NotificationExt;
 
 struct State {
     paths: core::Paths,
@@ -53,6 +55,8 @@ fn main() {
             show_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .setup(|app| {
             let app = app.handle();
             let paths = paths(app)?;
@@ -73,6 +77,7 @@ fn main() {
             if let Some(child) = child {
                 watch(app.clone(), child);
             }
+            announce(app.clone());
             build_tray(app)?;
             let args: Vec<String> = std::env::args().skip(1).collect();
             take_arguments(app, &args, &std::env::current_dir().unwrap_or_default());
@@ -187,6 +192,8 @@ fn show_window(app: &AppHandle) {
             if load.event() == PageLoadEvent::Finished {
                 let state = window.state::<State>();
                 state.page_ready.store(true, Ordering::SeqCst);
+                let autostart = window.autolaunch().is_enabled().unwrap_or(false);
+                let _ = window.eval(format!("window.shell.info({})", json!({ "autostart": autostart })));
                 deliver(&window, &state);
             }
         })
@@ -214,21 +221,33 @@ fn serve_page(app: &AppHandle, request: &Url) {
     let argument = percent_decode(request.query().unwrap_or_default());
     match request.path() {
         "reveal" => reveal(Path::new(&argument)),
-        "pick-folder" => {
+        "autostart" => {
+            let autolaunch = app.autolaunch();
+            if let Err(e) = if argument == "on" { autolaunch.enable() } else { autolaunch.disable() } {
+                app.dialog().message(e.to_string()).title("Torrent Client").kind(MessageDialogKind::Error).show(|_| {});
+            }
+        }
+        command @ ("pick-folder" | "pick-file") => {
             let app = app.clone();
             let mut dialog = app.dialog().file();
-            if Path::new(&argument).is_dir() {
-                dialog = dialog.set_directory(&argument);
+            // Begin where the current value is.
+            if let Some(folder) = Path::new(&argument).ancestors().find(|p| p.is_dir()) {
+                dialog = dialog.set_directory(folder);
             }
             if let Some(w) = app.get_webview_window("main") {
                 dialog = dialog.set_parent(&w);
             }
-            dialog.pick_folder(move |folder| {
-                let path = folder.and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned());
+            let answer = move |chosen: Option<tauri_plugin_dialog::FilePath>| {
+                let path = chosen.and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned());
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.eval(format!("window.shell.folder({})", json!(path)));
                 }
-            });
+            };
+            if command == "pick-file" {
+                dialog.pick_file(answer);
+            } else {
+                dialog.pick_folder(answer);
+            }
         }
         _ => {}
     }
@@ -304,9 +323,42 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+fn is_vietnamese() -> bool {
+    sys_locale::get_locale().is_some_and(|l| l.to_lowercase().starts_with("vi"))
+}
+
+/// Windows notifications for finished downloads and errors, also while the window is closed.
+fn announce(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last: Option<i64> = None; // None = do not repeat what an already running core has to say
+        loop {
+            std::thread::sleep(Duration::from_secs(3));
+            let api = app.state::<State>().api.lock().unwrap().clone();
+            let Ok(news) = api.get(&format!("/notices?after={}", last.unwrap_or(0))) else { continue };
+            let newest = news["last"].as_i64().unwrap_or(0);
+            let Some(before) = last.replace(newest) else { continue };
+            if newest < before {
+                last = Some(0); // the core is a new one and counts from the beginning
+                continue;
+            }
+            let items = news["items"].as_array().cloned().unwrap_or_default();
+            for (kind, title) in [
+                ("finished", if is_vietnamese() { "Đã tải xong" } else { "Download finished" }),
+                ("error", if is_vietnamese() { "Torrent gặp lỗi" } else { "A torrent has an error" }),
+            ] {
+                let names: Vec<&str> = items.iter().filter(|i| i["kind"] == kind).filter_map(|i| i["name"].as_str()).collect();
+                if !names.is_empty() {
+                    let more = if names.len() > 3 { format!("\n+ {}", names.len() - 3) } else { String::new() };
+                    let body = names.iter().take(3).copied().collect::<Vec<_>>().join("\n") + &more;
+                    let _ = app.notification().builder().title(title).body(body).show();
+                }
+            }
+        }
+    });
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let vietnamese = sys_locale::get_locale().is_some_and(|l| l.to_lowercase().starts_with("vi"));
-    let (open, quit) = if vietnamese { ("Mở", "Thoát") } else { ("Open", "Quit") };
+    let (open, quit) = if is_vietnamese() { ("Mở", "Thoát") } else { ("Open", "Quit") };
     let open = MenuItem::with_id(app, "open", open, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
     TrayIconBuilder::with_id("main")
