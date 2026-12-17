@@ -261,7 +261,7 @@ answer qbittorrent::handle(question const& q)
 					{"dl_limit", "download_rate_limit"}, {"up_limit", "upload_rate_limit"}, {"listen_port", "listen_port"}, {"dht", "dht"},
 					{"pex", "pex"}, {"lsd", "lsd"}})
 				if (auto const* const v = wanted.as_object().if_contains(theirs)) next[ours] = *v;
-			m_core.patch_settings(next);
+			m_core.patch_settings(next, "qbittorrent");
 			return plain("");
 		}
 		if (path == "transfer/info") return as_json(transfer(m_core.status()));

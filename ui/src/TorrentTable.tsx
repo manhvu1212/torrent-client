@@ -4,6 +4,7 @@ import { bytes, date, duration, rate, t, type Key } from './i18n'
 import { Progress } from './parts'
 
 const ROW = 34
+const HEAD = 30 // the column titles stay at the top of the scrolled area
 
 export type SortKey = 'name' | 'status' | 'size' | 'down' | 'up' | 'eta' | 'peers' | 'added'
 export interface Sort { key: SortKey; descending: boolean }
@@ -62,7 +63,7 @@ export function TorrentTable({ list, selection, onSelect, sort, onSort, onMenu, 
 
   const measure = () => {
     const v = view.current!
-    const first = Math.max(0, Math.floor(v.scrollTop / ROW) - 4), count = Math.ceil(v.clientHeight / ROW) + 9
+    const first = Math.max(0, Math.floor((v.scrollTop - HEAD) / ROW) - 4), count = Math.ceil(v.clientHeight / ROW) + 9
     setRange(r => (r.first === first && r.count === count ? r : { first, count }))
   }
   useLayoutEffect(measure, [list.length])
@@ -103,7 +104,7 @@ export function TorrentTable({ list, selection, onSelect, sort, onSort, onMenu, 
       const next = Math.min(Math.max(step[e.key]!, 0), list.length - 1)
       choose(next, e.shiftKey, false)
       if (next * ROW < v.scrollTop) v.scrollTop = next * ROW
-      else if ((next + 1) * ROW > v.scrollTop + v.clientHeight) v.scrollTop = (next + 1) * ROW - v.clientHeight
+      else if ((next + 1) * ROW + HEAD > v.scrollTop + v.clientHeight) v.scrollTop = (next + 1) * ROW + HEAD - v.clientHeight
     } else if (e.key === 'a' && (e.ctrlKey || e.metaKey)) onSelect(new Set(list.map(x => x.id)))
     else if (e.key === 'Delete' && selection.size) onRemove()
     else if (e.key === ' ' && selection.size) onToggle()
@@ -114,19 +115,10 @@ export function TorrentTable({ list, selection, onSelect, sort, onSort, onMenu, 
 
   return (
     <div className="table">
-      <div className="row head" role="row">
-        {columns.map(c => (
-          <button key={c.key} role="columnheader" className={c.number ? 'number' : ''}
-            aria-sort={sort.key === c.key ? (sort.descending ? 'descending' : 'ascending') : 'none'}
-            onClick={() => onSort({ key: c.key, descending: sort.key === c.key ? !sort.descending : !!c.number })}>
-            {t(c.label)}
-          </button>
-        ))}
-      </div>
       <div ref={view} className="rows" role="grid" aria-rowcount={list.length + 1} aria-multiselectable="true" tabIndex={0}
         aria-label={t('all')} aria-activedescendant={cursor !== null ? `row-${cursor}` : undefined}
         onScroll={measure} onKeyDown={key}
-        onMouseDown={e => { if (e.button === 0) { const i = rowOf(e); if (i >= 0) choose(i, e.shiftKey, e.ctrlKey || e.metaKey); else onSelect(new Set()) } }}
+        onMouseDown={e => { if (e.button === 0 && !(e.target as Element).closest('.head')) { const i = rowOf(e); if (i >= 0) choose(i, e.shiftKey, e.ctrlKey || e.metaKey); else onSelect(new Set()) } }}
         onContextMenu={e => {
           e.preventDefault()
           const i = rowOf(e), x = list[i]
@@ -134,7 +126,16 @@ export function TorrentTable({ list, selection, onSelect, sort, onSort, onMenu, 
           if (!selection.has(x.id)) choose(i, false, false)
           onMenu(e.clientX, e.clientY)
         }}>
-        <div style={{ height: list.length * ROW }}>
+        <div className="row head" role="row">
+          {columns.map(c => (
+            <button key={c.key} role="columnheader" className={c.number ? 'number' : ''}
+              aria-sort={sort.key === c.key ? (sort.descending ? 'descending' : 'ascending') : 'none'}
+              onClick={() => onSort({ key: c.key, descending: sort.key === c.key ? !sort.descending : !!c.number })}>
+              {t(c.label)}
+            </button>
+          ))}
+        </div>
+        <div className="rows-body" style={{ height: list.length * ROW }}>
           {list.slice(range.first, range.first + range.count).map((x, i) => (
             <Row key={x.id} torrent={x} index={range.first + i} selected={selection.has(x.id)} />
           ))}

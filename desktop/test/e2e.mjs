@@ -57,6 +57,14 @@ const ps = script => execFileSync('powershell', ['-NoProfile', '-Command', scrip
 const corePid = () => Number(ps(`(Get-CimInstance Win32_Process -Filter "Name='torrent-core.exe'" | Where-Object CommandLine -like '*${root.split('\\').pop()}*').ProcessId`))
 const step = text => console.log('ok  ' + text)
 
+// The application allows one copy: a second one hands its arguments to the first and ends. A copy that is in use would
+// receive the test's links and files.
+const running = ps(`(Get-Process torrent-client -ErrorAction SilentlyContinue | Where-Object Path -notlike '${folder}*').Count`)
+if (running !== '0') {
+  console.error('FAILED Torrent Client is running; quit it first. This test does not stop it.')
+  process.exit(2)
+}
+
 try {
   // Settings that keep the test inside this computer, saved before the application starts.
   writeFileSync(join(root, 's.json'), JSON.stringify({ listen_address: '127.0.0.1' }))

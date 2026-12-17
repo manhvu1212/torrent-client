@@ -612,6 +612,18 @@ class SwarmTest(unittest.TestCase):
         self.assertEqual(set(c.ok("GET", "/settings")),
                          set(schema["SettingsPatch"]["properties"]) - {"proxy_password"} | {"proxy_password_set"})
 
+    def test_settings_changes_are_logged(self):
+        c = self.core()
+        c.ok("PATCH", "/settings", {"alt_speed": True, "proxy_password": "geheim1234567"})
+        c.call("PATCH", "/settings", {"alt_speed": False}, headers={"X-Client": "ui"})
+        c.call("PATCH", "/settings", {"alt_speed": True}, headers={"X-Client": "<script>"})
+        c.ok("PATCH", "/settings", {"alt_speed": True})  # nothing changes, nothing is logged
+        c.stop()
+        lines = [json.loads(x) for x in (c.data / "core.log").read_text().splitlines() if '"settings changed"' in x]
+        self.assertEqual([(x["by"], x["changes"]) for x in lines], [("api", {"proxy_password": "(not shown)", "alt_speed": True}),
+                                                                   ("ui", {"alt_speed": False}), ("api", {"alt_speed": True})])
+        self.assertNotIn("geheim", (c.data / "core.log").read_text())
+
     def test_settings(self):
         c = self.core()
         c.ok("PATCH", "/settings", {"upload_rate_limit": 12345, "proxy_password": "hunter2hunter2"})

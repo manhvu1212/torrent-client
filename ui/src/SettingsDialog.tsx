@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, getToken, type Adapter, type Remote, type Settings, type WatchFolder } from './api'
+import { useLive } from './store'
 import { chooseLanguage, languageChoice, t, type Key } from './i18n'
 import { copy, Dialog, FolderInput } from './parts'
 import { qr } from './qr'
@@ -40,6 +41,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [player, setPlayer] = useState(shellInfo?.player ?? null)
   const [autostart, setAutostartDraft] = useState(shellInfo?.autostart ?? false)
   const [remote, setRemote] = useState<Remote | null>(null)
+  const { status } = useLive()
   const [adapters, setAdapters] = useState<Adapter[]>([])
   const [code, setCode] = useState('') // the link that is shown as a QR code
   const [chosenLanguage, setChosenLanguage] = useState(languageChoice)
@@ -149,6 +151,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           ))}
           <fieldset>
             <legend>{t('sAppearance')}</legend>
+            {status && <p className="faint">Torrent Client {status.version} · libtorrent {status.libtorrent}</p>}
             {shellInfo && <label className="check"><input type="checkbox" checked={autostart} onChange={e => setAutostartDraft(e.target.checked)} />{t('autostart')}</label>}
             {inShell && <label className="side">{t('player')}
               <span className="with-button"><span className="grow">{player ?? t('notChosen')}</span><button type="button" onClick={() => void choosePlayer().then(() => setPlayer(shellInfo?.player ?? null))}>{t('browse')}</button></span>

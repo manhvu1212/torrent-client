@@ -33,9 +33,9 @@ button {
 button:hover:enabled { background: var(--hover) }
 button:disabled { opacity: .45 }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent) }
-button.primary:hover:enabled { filter: brightness(1.08) }
+button.primary:hover:enabled { background: var(--accent); filter: brightness(1.08) }
 button.danger { background: light-dark(#b3261e, #e5685c); border-color: transparent; color: light-dark(#fff, #2a0603) }
-button.danger:hover:enabled { filter: brightness(1.08) }
+button.danger:hover:enabled { background: light-dark(#b3261e, #e5685c); filter: brightness(1.08) }
 button.quiet { border-color: transparent; background: none; padding: 5px 7px }
 button.link { border: 0; padding: 0; background: none; color: var(--accent); text-decoration: underline; text-underline-offset: 2px }
 input:not([type=checkbox]), select, textarea {
@@ -76,21 +76,22 @@ main { grid-area: main; min-width: 0; min-height: 0; display: flex; flex-directi
 .rate { display: inline-flex; align-items: center; gap: 4px; min-width: 96px }
 .rate .icon { width: 14px; height: 14px; color: var(--accent) }
 
-.table { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-x: auto }
+.table { flex: 1; min-height: 0; display: flex; flex-direction: column }
 .row {
-  display: grid; align-items: center; gap: 14px; padding: 0 14px; height: 34px; min-width: 860px;
-  grid-template-columns: minmax(180px, 1fr) 220px 72px 80px 80px 92px 44px 118px;
+  display: grid; align-items: center; gap: 14px; padding: 0 14px; height: 34px; min-width: 900px;
+  grid-template-columns: minmax(160px, 1fr) minmax(130px, 220px) 72px 80px 80px 92px 44px 110px;
 }
-.head { border-bottom: 1px solid var(--line); height: 30px; padding-right: 26px }
+.head { border-bottom: 1px solid var(--line); height: 30px; position: sticky; top: 0; z-index: 1; background: var(--surface) }
 .head button { border: 0; background: none; padding: 2px 0; color: var(--faint); display: block; text-align: left; overflow: hidden; text-overflow: ellipsis }
 .head button.number { text-align: right }
 .head button[aria-sort$=ending] { color: var(--text); font-weight: 600 }
 .head button[aria-sort=ascending]::after { content: ' ↑' }
 .head button[aria-sort=descending]::after { content: ' ↓' }
-.rows { flex: 1; overflow-y: scroll; overflow-x: hidden; position: relative; min-width: 860px; outline-offset: -2px; user-select: none }
-.rows .row { position: absolute; top: 0; left: 0; right: 0; contain: strict }
-.rows .row:hover { background: var(--hover) }
-.rows .row[aria-selected=true] { background: var(--selected) }
+.rows { flex: 1; overflow: auto; outline-offset: -2px; user-select: none }
+.rows-body { position: relative; min-width: 900px }
+.rows-body .row { position: absolute; top: 0; left: 0; right: 0; contain: strict }
+.rows-body .row:hover { background: var(--hover) }
+.rows-body .row[aria-selected=true] { background: var(--selected) }
 .row > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 
 .progress { display: grid; gap: 2px; --tone: var(--accent) }
@@ -171,7 +172,7 @@ nav h2 { font-size: 11.5px; font-weight: 400; color: var(--faint); padding: 12px
 .nav-folder .toggle .icon { width: 11px; height: 11px; color: var(--faint); transition: transform .12s }
 .nav-folder .toggle[aria-expanded=true] .icon { transform: rotate(90deg) }
 .statusbar .update { border: 0; background: none; padding: 0; color: var(--accent); font-weight: 600 }
-.statusbar .mode { border: 0; background: none; padding: 0; color: var(--faint) }
+.statusbar .mode { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 0 9px; color: var(--faint) }
 .statusbar .mode.is-limited, .statusbar .mode.is-stopped { color: var(--wait); font-weight: 600 }
 
 .rss { flex: 1; min-height: 0; display: grid; grid-template-columns: 250px minmax(0, 1fr) }
@@ -234,7 +235,7 @@ dialog.player { width: min(1100px, calc(100vw - 32px)) }
   .rate { min-width: 0 }
   .app > main { border-left: 0; border-radius: 0 }
   .row { min-width: 0; grid-template-columns: minmax(0, 1fr) 112px 70px; gap: 10px; padding: 0 10px }
-  .rows { min-width: 0 }
+  .rows-body { min-width: 0 }
   .row > :nth-child(n + 5), .row > :nth-child(3) { display: none }
   .side { grid-template-columns: 1fr }
   nav h2 { display: none }

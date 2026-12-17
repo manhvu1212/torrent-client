@@ -177,7 +177,10 @@ response route(std::shared_ptr<context> const& shared, request const& r, std::ve
 	if (p.size() == 1 && p[0] == "settings")
 	{
 		if (!patch) return get ? ok(e.get_settings()) : not_allowed();
-		json::object const changed = e.patch_settings(body_of(r));
+		// Who asks, as the client says it: letters only, short.
+		std::string by(r["X-Client"]);
+		if (by.empty() || by.size() > 20 || by.find_first_not_of("abcdefghijklmnopqrstuvwxyz-") != std::string::npos) by = "api";
+		json::object const changed = e.patch_settings(body_of(r), by);
 		open_doors(shared);
 		return ok(changed);
 	}

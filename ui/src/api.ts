@@ -92,7 +92,7 @@ export class ApiError extends Error {
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const response = await fetch('/api/v1' + path, {
     method,
-    headers: { Authorization: `Bearer ${getToken()}` },
+    headers: { Authorization: `Bearer ${getToken()}`, 'X-Client': 'ui' }, // the core logs who changed settings
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const text = await response.text()

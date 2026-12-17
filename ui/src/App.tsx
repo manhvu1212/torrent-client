@@ -78,6 +78,25 @@ function UpdateButton() {
   )
 }
 
+/** Shows the speed mode with its limits; a click switches the alternative limits on or off. */
+function ModeButton({ mode, act }: { mode: 'normal' | 'limited' | 'stopped'; act: (action: () => Promise<unknown>) => Promise<boolean> }) {
+  const [limits, setLimits] = useState<{ down: number; up: number; alt: boolean } | null>(null)
+  const load = () => api.settings().then(s => {
+    const alt = mode === 'limited'
+    setLimits({ down: Number(s[alt ? 'alt_download_rate_limit' : 'download_rate_limit']), up: Number(s[alt ? 'alt_upload_rate_limit' : 'upload_rate_limit']), alt: Boolean(s.alt_speed) })
+  }).catch(() => {})
+  useEffect(() => { void load() }, [mode])
+  const amount = (v: number) => (v > 0 ? rate(v) : '∞')
+  const text = mode === 'stopped' ? t('mode_stopped')
+    : limits && (mode === 'limited' || limits.down > 0 || limits.up > 0) ? t(`mode_${mode}_with`, { down: amount(limits.down), up: amount(limits.up) }) : t(`mode_${mode}`)
+  return (
+    <button className={`mode is-${mode}`} title={t(limits?.alt ? 'modeOff' : 'modeOn')}
+      onClick={() => void act(async () => { await api.patchSettings({ alt_speed: !(await api.settings()).alt_speed }); await load() })}>
+      {text}
+    </button>
+  )
+}
+
 function Main() {
   const { torrents, status, connection } = useLive()
   const [filter, setFilter] = useState<Key>('all')
@@ -205,8 +224,8 @@ function Main() {
             <span className="nav-label"><Icon name="tag" />{name}</span><span className="count">{n}</span>
           </button>
         ))}
-        {folders.length > 1 && <h2>{t('folders')}</h2>}
-        {folders.length > 1 && folders.map(f => (
+        {folders.length > 0 && <h2>{t('folders')}</h2>}
+        {folders.map(f => (
           <div key={f.key} className="nav-folder" style={{ paddingLeft: Math.min(f.depth, 5) * 12 }}>
             <button className="toggle" disabled={!f.hasChildren} aria-expanded={f.hasChildren ? !closedFolders.has(f.key) : undefined} aria-label={f.name}
               onClick={() => setClosedFolders(s => { const next = new Set(s); if (!next.delete(f.key)) next.add(f.key); return next })}>
@@ -239,9 +258,7 @@ function Main() {
               <span className="rate"><Icon name="down" />{rate(status!.download_rate) || '0 B/s'}</span>
               <span className="rate"><Icon name="up" />{rate(status!.upload_rate) || '0 B/s'}</span>
               {selection.size > 1 && <span>{t('torrentsSelected', { n: selection.size })}</span>}
-              <button className={`mode is-${status!.mode}`} title={t('modeHelp')} onClick={() => void act(async () => { await api.patchSettings({ alt_speed: !(await api.settings()).alt_speed }) })}>
-                {t(`mode_${status!.mode}`)}
-              </button>
+              <ModeButton mode={status!.mode} act={act} />
               <span className="spacer" />
               <UpdateButton />
               <span className="faint">{t('dhtNodes', { n: status!.dht_nodes })}</span>

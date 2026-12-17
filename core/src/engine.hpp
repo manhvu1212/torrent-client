@@ -90,7 +90,8 @@ public:
 	void cancel_fetches() { m_fetches_cancelled = true; }
 	json::array interfaces();
 	json::object get_settings();
-	json::object patch_settings(json::object const& request);
+	// `by` says who asks, for the log: "ui", "api", "qbittorrent" ...
+	json::object patch_settings(json::object const& request, std::string const& by = "api");
 
 	// The listener first gets a snapshot, then one update per second with what changed. It must not block.
 	int subscribe(listener l);

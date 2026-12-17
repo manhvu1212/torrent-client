@@ -563,9 +563,9 @@ void engine::tick()
 	m_session->post_session_stats();
 	if (clk::now() >= m_next_health)
 	{
-		// The first one shortly after the start, when everything is loaded.
+		// The first one a minute after the start, when everything is loaded.
 		bool const first = m_next_health == clk::time_point{};
-		m_next_health = clk::now() + health_interval();
+		m_next_health = clk::now() + (first ? std::min<clk::duration>(health_interval(), 60s) : health_interval());
 		if (!first) log_health();
 	}
 	if (clk::now() < m_next_save) return;
@@ -1197,7 +1197,7 @@ json::object engine::get_settings()
 	return m_settings.public_values();
 }
 
-json::object engine::patch_settings(json::object const& r)
+json::object engine::patch_settings(json::object const& r, std::string const& by)
 {
 	std::lock_guard const lock(m_settings_mutex);
 	bool const had_pex = m_settings.pex();
@@ -1225,6 +1225,15 @@ json::object engine::patch_settings(json::object const& r)
 		std::lock_guard const inner(m_mutex);
 		m_ip_rules = list.rules;
 	}
+	// So that one can tell later who changed what. Values that may hold a secret are left out.
+	json::object changes;
+	for (auto const& kv : next.values())
+	{
+		if (kv.value() == m_settings.values().at(kv.key())) continue;
+		bool const secret = kv.key() == "proxy_password" || kv.key() == "proxy_username" || kv.key() == "webhook_url";
+		changes[kv.key()] = secret ? json::value("(not shown)") : kv.value();
+	}
+	if (!changes.empty()) log("info", "settings changed", {{"by", by}, {"changes", std::move(changes)}});
 	m_settings = std::move(next);
 	std::string const saved = json::serialize(m_settings.values());
 	m_db.set("settings", {saved.begin(), saved.end()});

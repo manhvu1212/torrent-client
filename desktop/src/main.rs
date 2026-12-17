@@ -522,7 +522,7 @@ fn build_tray_menu(app: &AppHandle, update: Option<&str>) -> tauri::Result<()> {
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().expect("the bundle has an icon").clone())
-        .tooltip("Torrent Client")
+        .tooltip(format!("Torrent Client {}", app.package_info().version))
         .menu(&tray_menu(app, None)?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
