@@ -1,6 +1,6 @@
 [package]
 name = "torrent-client"
-version = "0.3.3"
+version = "0.3.4"
 description = "Desktop shell of the torrent client"
 edition = "2021"
 

@@ -81,6 +81,7 @@ function UpdateButton() {
 /** Shows the speed mode with its limits; a click switches the alternative limits on or off. */
 function ModeButton({ mode, act }: { mode: 'normal' | 'limited' | 'stopped'; act: (action: () => Promise<unknown>) => Promise<boolean> }) {
   const [limits, setLimits] = useState<{ down: number; up: number; alt: boolean } | null>(null)
+  const busy = useRef(false) // a double click would switch it off and on again
   const load = () => api.settings().then(s => {
     const alt = mode === 'limited'
     setLimits({ down: Number(s[alt ? 'alt_download_rate_limit' : 'download_rate_limit']), up: Number(s[alt ? 'alt_upload_rate_limit' : 'upload_rate_limit']), alt: Boolean(s.alt_speed) })
@@ -91,7 +92,12 @@ function ModeButton({ mode, act }: { mode: 'normal' | 'limited' | 'stopped'; act
     : limits && (mode === 'limited' || limits.down > 0 || limits.up > 0) ? t(`mode_${mode}_with`, { down: amount(limits.down), up: amount(limits.up) }) : t(`mode_${mode}`)
   return (
     <button className={`mode is-${mode}`} title={t(limits?.alt ? 'modeOff' : 'modeOn')}
-      onClick={() => void act(async () => { await api.patchSettings({ alt_speed: !(await api.settings()).alt_speed }); await load() })}>
+      onClick={e => {
+        if (e.detail > 1 || busy.current) return
+        busy.current = true
+        void act(async () => { await api.patchSettings({ alt_speed: !(await api.settings()).alt_speed }); await load() })
+          .finally(() => setTimeout(() => { busy.current = false }, 500))
+      }}>
       {text}
     </button>
   )
