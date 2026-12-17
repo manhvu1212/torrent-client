@@ -81,7 +81,7 @@ store::store(std::filesystem::path const& file)
 			s.step();
 			version = s.integer(0);
 		}
-		if (version > 2) throw std::runtime_error("the database was written by a newer version");
+		if (version > 3) throw std::runtime_error("the database was written by a newer version");
 		if (version < 2)
 		{
 			exec("ALTER TABLE torrents ADD COLUMN label TEXT NOT NULL DEFAULT ''");
@@ -92,7 +92,12 @@ store::store(std::filesystem::path const& file)
 				"guid TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, published INTEGER NOT NULL, state INTEGER NOT NULL DEFAULT 0, "
 				"error TEXT NOT NULL DEFAULT '', UNIQUE (feed, guid))");
 			exec("CREATE TABLE rule_episodes (rule TEXT NOT NULL, episode TEXT NOT NULL, PRIMARY KEY (rule, episode))");
-			exec("PRAGMA user_version=2");
+		}
+		if (version < 3)
+		{
+			exec("ALTER TABLE torrents ADD COLUMN ratio_limit INTEGER NOT NULL DEFAULT -2");
+			exec("ALTER TABLE torrents ADD COLUMN time_limit INTEGER NOT NULL DEFAULT -2");
+			exec("PRAGMA user_version=3");
 		}
 		exec("COMMIT");
 	}
@@ -113,9 +118,9 @@ void store::exec(char const* sql)
 std::vector<store::torrent_row> store::torrents()
 {
 	std::lock_guard const lock(m_mutex);
-	statement s(m_db, "SELECT id, resume, dirty, label, exempt FROM torrents ORDER BY id");
+	statement s(m_db, "SELECT id, resume, dirty, label, exempt, ratio_limit, time_limit FROM torrents ORDER BY id");
 	std::vector<torrent_row> rows;
-	while (s.step()) rows.push_back({s.integer(0), s.blob(1), s.integer(2) != 0, s.string(3), s.integer(4) != 0});
+	while (s.step()) rows.push_back({s.integer(0), s.blob(1), s.integer(2) != 0, s.string(3), s.integer(4) != 0, s.integer(5), s.integer(6)});
 	return rows;
 }
 
@@ -148,6 +153,12 @@ void store::set_exempt(std::int64_t id, bool exempt)
 {
 	std::lock_guard const lock(m_mutex);
 	statement(m_db, "UPDATE torrents SET exempt = ? WHERE id = ?").bind(std::int64_t(exempt)).bind(id).step();
+}
+
+void store::set_seed_limits(std::int64_t id, std::int64_t ratio, std::int64_t time)
+{
+	std::lock_guard const lock(m_mutex);
+	statement(m_db, "UPDATE torrents SET ratio_limit = ?, time_limit = ?, exempt = 0 WHERE id = ?").bind(ratio).bind(time).bind(id).step();
 }
 
 std::vector<store::feed_row> store::feeds()

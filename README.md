@@ -9,12 +9,16 @@ shows it in a window and looks after the core. The CLI and the bench from P0 com
 | `core/` | `torrent-core`: the engine as a service with an HTTP + WebSocket API (`core/openapi.json`); options in `core/src/main.cpp` |
 | `ui/` | User interface: React, TypeScript, Vite. `npm run dev` with a running core, or `bench/demo.py` for made-up torrents |
 | `desktop/` | Desktop application for Windows: Tauri shell, tray icon, installer; `test/e2e.mjs` drives the real application |
+| `android/` | Remote control for Android: shows the page of the core and adds what a browser on a phone cannot do |
 | `core/tests/` | Integration tests on a local swarm; need `torrent-core`, `tc` and Python 3 |
 | `docker/core.Dockerfile` | Headless image, and the tests on Linux (`--target test`) |
 | `spike/` | `tc`: creates, seeds and downloads v1 / v2 / hybrid torrents and magnets, prints timings as JSON |
 | `docker/` | `libtorrent.Dockerfile` (static libtorrent 2.1.3), `spike.Dockerfile` (`tc` + bench helper) |
 | `bench/bench.py` | Runs a closed local swarm in Docker and measures `tc` and qBittorrent 5.3.1 |
 | `bench/core_many.py` | Time and memory of the core with 10 000 torrents |
+| `bench/watch.py` | Watching while downloading: a film to try it, and how long a jump takes (`--measure`); needs ffmpeg |
+| `bench/killswitch.py` | Takes the chosen network adapter away during a download and counts what leaves through the other one |
+| `bench/ws_tracker.py`, `bench/webpeer.html` | WebTorrent tracker for tests, and a peer that runs in a browser |
 | `bench/smoke_native.py` | Checks a native `tc` build on 127.0.0.1, without Docker |
 | `bench/sandbox_run.py` | Compares an installed uTorrent with `tc.exe` inside Windows Sandbox (needs 10.99.0.1 and 10.99.0.2 on its network card) |
 | `bench/utp_probe.py`, `bench/utp_stall.py` | Diagnose uTP: transport used and packet loss; A/B test of two builds for stalled connections |
@@ -62,6 +66,15 @@ node test/e2e.mjs ../build/desktop/release ../build/win/Release/tc.exe
 ```
 
 The installer is in `build/desktop/release/bundle/nsis`.
+
+### Android app
+
+Needs the Android SDK (platform 36) and the JDK of Android Studio.
+
+```
+cd android
+gradlew assembleDebug lintDebug
+```
 
 ## Reading the numbers
 

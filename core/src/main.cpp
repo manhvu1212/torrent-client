@@ -12,6 +12,7 @@
 #include "server.hpp"
 #include "session_end.hpp"
 #include "store.hpp"
+#include "webhook.hpp"
 
 #include <boost/asio/post.hpp>
 #include <boost/asio/signal_set.hpp>
@@ -129,6 +130,9 @@ int main(int argc, char** argv)
 			core.add({{"torrent", torrent}, {"save_path", directory}}, true);
 		});
 
+		qbittorrent programs(core, db, token);
+		auto hook = std::make_unique<webhook>(core);
+
 		asio::io_context io;
 		auto guard = asio::make_work_guard(io);
 		asio::steady_timer delay(io);
@@ -149,7 +153,7 @@ int main(int argc, char** argv)
 				delay.async_wait([&](auto ec) { if (!ec) io.stop(); });
 			});
 		};
-		auto const bound = start_server(io, core, *feeds, *maker, std::move(options));
+		auto const bound = start_server(io, core, *feeds, *maker, programs, std::move(options));
 		std::string const host = bound.address().is_v6() ? "[" + bound.address().to_string() + "]" : bound.address().to_string();
 		std::string const url = "http://" + host + ":" + std::to_string(bound.port());
 		if (!bound.address().is_loopback())
@@ -162,6 +166,7 @@ int main(int argc, char** argv)
 			for (int i = 0; i < 4; ++i) threads.emplace_back([&] { io.run(); });
 		}
 		log("info", "stopping");
+		hook.reset();
 		maker.reset();
 		feeds.reset();
 		core.stop();

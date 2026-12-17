@@ -7,7 +7,7 @@
 
 namespace json = boost::json;
 
-inline constexpr char const* app_version = "0.2.0";
+inline constexpr char const* app_version = "0.3.0";
 
 // An error the API reports to the client as {"error": {"code", "message"}}.
 struct api_error : std::runtime_error

@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, type Pieces, type Torrent } from './api'
+import { api, type Pieces, type Torrent, type TorrentFile } from './api'
 import { bytes, date, decimal, percent, rate, t } from './i18n'
-import { Progress, usePolling } from './parts'
+import { Icon, Progress, usePolling } from './parts'
+import { isPlayable } from './Player'
 
 type Tab = 'general' | 'files' | 'peers' | 'trackers'
 type Act = (action: () => Promise<unknown>) => Promise<boolean>
+export type Play = (id: number, file: TorrentFile, files: TorrentFile[]) => void
 
-export function Details({ torrent, act }: { torrent: Torrent; act: Act }) {
+export function Details({ torrent, act, onPlay }: { torrent: Torrent; act: Act; onPlay: Play }) {
   const [tab, setTab] = useState<Tab>('general')
   return (
     <section className="details" aria-label={torrent.name}>
@@ -18,7 +20,7 @@ export function Details({ torrent, act }: { torrent: Torrent; act: Act }) {
       </div>
       <div className="details-body" role="tabpanel">
         {tab === 'general' && <General key={torrent.id} torrent={torrent} act={act} />}
-        {tab === 'files' && <Files torrent={torrent} act={act} />}
+        {tab === 'files' && <Files torrent={torrent} act={act} onPlay={onPlay} />}
         {tab === 'peers' && <Peers id={torrent.id} />}
         {tab === 'trackers' && <Trackers id={torrent.id} />}
       </div>
@@ -76,6 +78,26 @@ function Limit({ label, value, onSave }: { label: string; value: number; onSave:
   )
 }
 
+/** When this torrent stops sharing. Empty = as in the settings, 0 = never. */
+function SeedLimit({ label, value, unit, onSave }: { label: string; value: number; unit: string; onSave: (value: number) => void }) {
+  const shown = value === -2 ? '' : String(Math.max(value, 0))
+  const [text, setText] = useState(shown)
+  useEffect(() => setText(shown), [shown])
+  const save = () => {
+    const n = text.trim() ? Math.min(Math.max(0, Math.round(Number(text) || 0)), 1_000_000) : -2
+    if (n !== (value === -1 ? 0 : value)) onSave(n)
+    else setText(shown)
+  }
+  return (
+    <label title={t('seedLimitHelp')}>{label}
+      <span className="with-unit">
+        <input inputMode="numeric" value={text} placeholder={t('asInSettings')} onChange={e => setText(e.target.value)} onBlur={save}
+          onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} /> {unit}
+      </span>
+    </label>
+  )
+}
+
 function General({ torrent: x, act }: { torrent: Torrent; act: Act }) {
   const [pieces] = usePolling(() => api.pieces(x.id), `pieces-${x.id}-${x.has_metadata}`, x.progress < 1 ? 1500 : 30000)
   const [full, refresh] = usePolling(() => api.get(x.id), `get-${x.id}`, 5000)
@@ -105,6 +127,8 @@ function General({ torrent: x, act }: { torrent: Torrent; act: Act }) {
         </label>
         <Limit label={t('downloadLimit')} value={full?.download_limit ?? 0} onSave={v => change({ download_limit: v })} />
         <Limit label={t('uploadLimit')} value={full?.upload_limit ?? 0} onSave={v => change({ upload_limit: v })} />
+        <SeedLimit label={t('stopAtRatio')} unit="%" value={x.seed_ratio_limit} onSave={v => change({ seed_ratio_limit: v })} />
+        <SeedLimit label={t('stopAfter')} unit={t('minutes')} value={x.seed_time_limit} onSave={v => change({ seed_time_limit: v })} />
         <label className="check"><input type="checkbox" checked={x.sequential} onChange={e => change({ sequential: e.target.checked })} />{t('sequential')}</label>
         {x.progress >= 1 && <label className="check" title={t('superSeedingHelp')}><input type="checkbox" checked={x.super_seeding} onChange={e => change({ super_seeding: e.target.checked })} />{t('superSeeding')}</label>}
       </div>
@@ -116,7 +140,7 @@ function General({ torrent: x, act }: { torrent: Torrent; act: Act }) {
 const levels = [[0, 'skip'], [1, 'low'], [4, 'normal'], [7, 'high']] as const
 const level = (p: number) => (p === 0 ? 0 : p < 4 ? 1 : p === 4 ? 4 : 7)
 
-function Files({ torrent: x, act }: { torrent: Torrent; act: Act }) {
+function Files({ torrent: x, act, onPlay }: { torrent: Torrent; act: Act; onPlay: Play }) {
   const [files, refresh] = usePolling(() => api.files(x.id), `files-${x.id}-${x.has_metadata}`)
   if (!files) return null
   if (!files.length) return <p className="faint">{t('noFiles')}</p>
@@ -126,7 +150,10 @@ function Files({ torrent: x, act }: { torrent: Torrent; act: Act }) {
       <tbody>
         {files.map(f => (
           <tr key={f.index} className={f.priority ? '' : 'faint'}>
-            <td className="path">{f.path}</td>
+            <td className="path">
+              {isPlayable(f) && <button className="quiet play" aria-label={`${t('play')}: ${f.path}`} title={t('play')} onClick={() => onPlay(x.id, f, files)}><Icon name="play" /></button>}
+              {f.path}
+            </td>
             <td className="number">{bytes(f.size)}</td>
             <td className="number">{percent(f.size ? f.done / f.size : 1)}</td>
             <td>

@@ -1,0 +1,77 @@
+<!doctype html>
+<!-- A WebTorrent peer without libraries, to check torrent-core against the WebRTC of a real browser.
+     Open http://<ws_tracker>/?hash=<v1 info-hash>&pieces=<n>&size=<bytes>&piece=<bytes> ; it downloads everything
+     and shows the SHA-256 of the data. -->
+<meta charset="utf-8"><title>webpeer</title><pre id="out"></pre>
+<script>
+const q = new URLSearchParams(location.search), size = +q.get('size'), pieceSize = +q.get('piece'), BLOCK = 16384
+const out = document.getElementById('out'), say = s => { out.textContent += s + '\n' }
+const bytes = hex => Uint8Array.from(hex.match(/../g), x => parseInt(x, 16)), latin = a => String.fromCharCode(...a)
+const hash = bytes(q.get('hash')), me = latin(new TextEncoder().encode('-WP0001-')) + Array.from({ length: 12 }, () => Math.floor(Math.random() * 10)).join('')
+const data = new Uint8Array(size)
+let received = 0, started = false, begin = 0
+
+function peer(channel) {
+  channel.binaryType = 'arraybuffer'
+  let buffer = new Uint8Array(0), shaken = false, next = 0
+  const send = (...parts) => { const n = parts.reduce((s, p) => s + p.length, 0), b = new Uint8Array(n); let o = 0; for (const p of parts) { b.set(p, o); o += p.length } channel.send(b) }
+  const int = n => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n); return b }
+  const ask = () => {
+    if (next >= size) return
+    const piece = Math.floor(next / pieceSize), begin = next % pieceSize, n = Math.min(BLOCK, size - next)
+    send(int(13), [6], int(piece), int(begin), int(n)); next += n
+  }
+  const open = () => {
+    if (started) return channel.close()
+    started = true; begin = performance.now()
+    say('data channel open')
+    send([19], new TextEncoder().encode('BitTorrent protocol'), new Uint8Array(8), hash, Uint8Array.from(me, c => c.charCodeAt(0)))
+  }
+  if (channel.readyState === 'open') open(); else channel.onopen = open
+  channel.onmessage = async e => {
+    const joined = new Uint8Array(buffer.length + e.data.byteLength); joined.set(buffer); joined.set(new Uint8Array(e.data), buffer.length); buffer = joined
+    if (!shaken) {
+      if (buffer.length < 68) return
+      say('peer id ' + latin(buffer.subarray(48, 56))); buffer = buffer.slice(68); shaken = true
+      send(int(1), [2]) // interested
+    }
+    while (buffer.length >= 4) {
+      const n = new DataView(buffer.buffer, buffer.byteOffset).getUint32(0)
+      if (buffer.length < 4 + n) break
+      const m = buffer.subarray(4, 4 + n); buffer = buffer.slice(4 + n)
+      if (!n) continue
+      if (m[0] === 1) { say('unchoked'); for (let i = 0; i < 32; ++i) ask() }
+      if (m[0] === 7) {
+        const v = new DataView(m.buffer, m.byteOffset); data.set(m.subarray(9), v.getUint32(1) * pieceSize + v.getUint32(5)); received += n - 9
+        if (received >= size) {
+          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data))
+          say(`done ${received} bytes in ${((performance.now() - begin) / 1000).toFixed(1)} s`)
+          say('sha256 ' + [...digest].map(b => b.toString(16).padStart(2, '0')).join(''))
+        } else ask()
+      }
+    }
+  }
+}
+
+const gathered = c => new Promise(r => { if (c.iceGatheringState === 'complete') r(); else c.onicegatheringstatechange = () => c.iceGatheringState === 'complete' && r() })
+const ws = new WebSocket(`ws://${location.host}/announce`), open = new Map()
+ws.onopen = async () => {
+  const offers = []
+  for (let i = 0; i < 2; ++i) {
+    const c = new RTCPeerConnection(), id = Array.from({ length: 20 }, () => Math.floor(Math.random() * 10)).join('')
+    peer(c.createDataChannel('webtorrent')); await c.setLocalDescription(await c.createOffer()); await gathered(c)
+    open.set(id, c); offers.push({ offer_id: id, offer: { type: 'offer', sdp: c.localDescription.sdp } })
+  }
+  ws.send(JSON.stringify({ action: 'announce', info_hash: latin(hash), peer_id: me, uploaded: 0, downloaded: 0, left: size, numwant: 2, event: 'started', offers }))
+  say('announced')
+}
+ws.onmessage = async e => {
+  const m = JSON.parse(e.data)
+  if (m.answer) return void open.get(m.offer_id)?.setRemoteDescription(m.answer)
+  if (!m.offer) return
+  const c = new RTCPeerConnection()
+  c.ondatachannel = x => peer(x.channel)
+  await c.setRemoteDescription(m.offer); await c.setLocalDescription(await c.createAnswer()); await gathered(c)
+  ws.send(JSON.stringify({ action: 'announce', info_hash: latin(hash), peer_id: me, to_peer_id: m.peer_id, offer_id: m.offer_id, answer: { type: 'answer', sdp: c.localDescription.sdp } }))
+}
+</script>

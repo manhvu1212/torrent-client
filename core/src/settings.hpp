@@ -17,8 +17,9 @@ public:
 	json::object const& values() const { return m_values; }
 	// What clients see: the proxy password is replaced by "proxy_password_set".
 	json::object public_values() const;
-	// With the limits for `limited` hours instead of the normal ones.
-	lt::settings_pack pack(bool limited) const;
+	// With the limits for `limited` hours instead of the normal ones. `device` is libtorrent's name for the adapter in the
+	// setting network_interface; while that adapter is missing it is empty, and nothing can connect.
+	lt::settings_pack pack(bool limited, std::string const& device) const;
 	// What the schedule says for a local time: 0 = normal, 1 = limited, 2 = stopped. Without a schedule 0 or 1.
 	int mode(std::tm const& local) const;
 

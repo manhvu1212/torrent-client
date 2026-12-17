@@ -49,6 +49,16 @@ const en = {
   remote_enabled: 'Let phones and computers in my home network use this client', remote_port: 'Port for other devices',
   remoteHelp: 'The connection is not encrypted. Whoever has the link controls the client, so do not pass it on.', copyLink: 'Copy link with access token',
   autostart: 'Start together with Windows',
+  play: 'Play', playOutside: 'Open in a media player', savePlaylist: 'Save playlist for a media player', copyAddress: 'Copy address', subtitles: 'Subtitles', noSubtitles: 'No subtitles',
+  buffering: 'Waiting for data…', cannotPlay: 'This window cannot play the format of this file.', cannotPlayHelp: 'A media player such as VLC can. It also works while the file is still downloading.',
+  nothingToPlay: 'There is no video or music in this torrent.', player: 'Media player', notChosen: 'automatic (VLC, mpv)',
+  stopAtRatio: 'Stop sharing at ratio', stopAfter: 'Stop sharing after', minutes: 'minutes', asInSettings: 'as in settings', seedLimitHelp: 'Empty = as in the settings, 0 = never',
+  network_interface: 'Network adapter, for example that of a VPN', allAdapters: 'All', notConnected: 'not connected', offline: 'waiting for the network adapter',
+  adapterHelp: 'Nothing goes through any other adapter. When this one disconnects, everything stops until it is back.',
+  webtorrent: 'Also exchange data with browsers (WebTorrent)', stun_server: 'STUN server for WebTorrent (empty = none)',
+  sPrograms: 'Other programs', qbt_enabled: 'Offer the qBittorrent interface for Sonarr, Radarr and others', qbt_port: 'Port for these programs', webhook_url: 'Report finished downloads to this address (webhook, empty = off)',
+  qbtHelp: 'In the other program choose qBittorrent, host 127.0.0.1, port {port}, any user name, and the access token as password.', copyPassword: 'Copy password',
+  qrCode: 'QR code', qrHelp: 'Scan it with the camera of the phone. The code contains the access token, so do not show it to others.', openInApp: 'Open in the app', otherServer: 'Connect this app to another computer',
   crashTitle: 'This page has run into an error', crashText: 'Downloads go on. Loading the page again usually helps.', reload: 'Load again',
 }
 type Key = keyof typeof en
@@ -104,6 +114,16 @@ const vi: Record<Key, string> = {
   remote_enabled: 'Cho điện thoại và máy khác trong mạng nhà dùng client này', remote_port: 'Cổng cho thiết bị khác',
   remoteHelp: 'Kết nối không mã hoá. Ai có link đều điều khiển được client, nên đừng chuyển link cho người khác.', copyLink: 'Sao chép link kèm mã truy cập',
   autostart: 'Chạy cùng Windows',
+  play: 'Xem', playOutside: 'Mở bằng trình phát ngoài', savePlaylist: 'Lưu danh sách phát cho trình phát', copyAddress: 'Sao chép địa chỉ', subtitles: 'Phụ đề', noSubtitles: 'Không phụ đề',
+  buffering: 'Đang chờ dữ liệu…', cannotPlay: 'Cửa sổ này không phát được định dạng của file.', cannotPlayHelp: 'Trình phát như VLC thì phát được, kể cả khi file còn đang tải.',
+  nothingToPlay: 'Torrent này không có phim hay nhạc.', player: 'Trình phát ngoài', notChosen: 'tự tìm (VLC, mpv)',
+  stopAtRatio: 'Ngừng chia sẻ ở tỉ lệ', stopAfter: 'Ngừng chia sẻ sau', minutes: 'phút', asInSettings: 'theo cài đặt', seedLimitHelp: 'Trống = theo cài đặt chung, 0 = không bao giờ',
+  network_interface: 'Card mạng, ví dụ card của VPN', allAdapters: 'Tất cả', notConnected: 'không kết nối', offline: 'đang chờ card mạng',
+  adapterHelp: 'Không có gì đi qua card khác. Khi card này mất kết nối, mọi thứ dừng lại cho tới khi nó trở lại.',
+  webtorrent: 'Trao đổi cả với trình duyệt (WebTorrent)', stun_server: 'Máy chủ STUN cho WebTorrent (trống = không dùng)',
+  sPrograms: 'Phần mềm khác', qbt_enabled: 'Mở giao diện kiểu qBittorrent cho Sonarr, Radarr…', qbt_port: 'Cổng cho các phần mềm này', webhook_url: 'Báo khi tải xong tới địa chỉ này (webhook, trống = tắt)',
+  qbtHelp: 'Trong phần mềm kia chọn qBittorrent, máy chủ 127.0.0.1, cổng {port}, tên đăng nhập tuỳ ý, mật khẩu là mã truy cập.', copyPassword: 'Sao chép mật khẩu',
+  qrCode: 'Mã QR', qrHelp: 'Quét bằng camera của điện thoại. Mã này chứa mã truy cập, nên đừng cho người khác thấy.', openInApp: 'Mở trong app', otherServer: 'Kết nối app này với máy khác',
   crashTitle: 'Giao diện gặp lỗi', crashText: 'Việc tải vẫn chạy bình thường. Tải lại trang thường là đủ.', reload: 'Tải lại trang',
 }
 

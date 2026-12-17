@@ -2,6 +2,7 @@
 
 #include "creator.hpp"
 #include "engine.hpp"
+#include "qbittorrent.hpp"
 #include "rss.hpp"
 
 #include <boost/asio/io_context.hpp>
@@ -20,5 +21,7 @@ struct server_options
 };
 
 // Binds the API and serves it on `io`. Returns the bound endpoint (the port may have been 0). Throws when it cannot bind.
-// Opens a second port for other devices of the home network while the setting remote_enabled is on.
-boost::asio::ip::tcp::endpoint start_server(boost::asio::io_context& io, engine& e, rss& feeds, creator& maker, server_options options);
+// Opens more ports as the settings say: remote_enabled for other devices of the home network, qbt_enabled for programs on
+// this computer that know qBittorrent.
+boost::asio::ip::tcp::endpoint start_server(boost::asio::io_context& io, engine& e, rss& feeds, creator& maker, qbittorrent& programs,
+	server_options options);

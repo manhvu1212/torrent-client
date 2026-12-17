@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod core;
+mod player;
 
 use serde_json::json;
 use std::{
@@ -192,8 +193,7 @@ fn show_window(app: &AppHandle) {
             if load.event() == PageLoadEvent::Finished {
                 let state = window.state::<State>();
                 state.page_ready.store(true, Ordering::SeqCst);
-                let autostart = window.autolaunch().is_enabled().unwrap_or(false);
-                let _ = window.eval(format!("window.shell.info({})", json!({ "autostart": autostart })));
+                send_info(&window, &state);
                 deliver(&window, &state);
             }
         })
@@ -216,11 +216,62 @@ fn show_window(app: &AppHandle) {
     });
 }
 
+fn send_info(window: &WebviewWindow, state: &State) {
+    let autostart = window.autolaunch().is_enabled().unwrap_or(false);
+    let player = player::chosen(&state.paths.data_dir).and_then(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()));
+    let _ = window.eval(format!("window.shell.info({})", json!({ "autostart": autostart, "player": player })));
+}
+
+/// Starts the media player. The page names only the address, never the program.
+fn play(app: &AppHandle, address: &str) {
+    let state = app.state::<State>();
+    let ours = format!("{}/stream/", state.api.lock().unwrap().url);
+    if !address.starts_with(&ours) {
+        return;
+    }
+    let problem = match player::find(&state.paths.data_dir) {
+        Some(program) => match player::start(&program, address) {
+            Ok(()) => return,
+            Err(e) => format!("{}\n{e}", program.display()),
+        },
+        None if is_vietnamese() => "Không tìm thấy VLC hay mpv. Hãy chọn trình phát trong Cài đặt, mục Hiển thị.".into(),
+        None => "Neither VLC nor mpv was found. Choose a media player in the settings under Display.".into(),
+    };
+    app.dialog().message(problem).title("Torrent Client").kind(MessageDialogKind::Warning).show(|_| {});
+}
+
+fn choose_player(app: &AppHandle) {
+    let mut dialog = app.dialog().file();
+    if cfg!(windows) {
+        dialog = dialog.add_filter("*.exe", &["exe"]);
+        if let Some(folder) = std::env::var_os("ProgramFiles") {
+            dialog = dialog.set_directory(folder);
+        }
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&w);
+    }
+    let app = app.clone();
+    dialog.pick_file(move |chosen| {
+        let state = app.state::<State>();
+        if let Some(path) = chosen.and_then(|f| f.into_path().ok()) {
+            if let Err(e) = player::choose(&state.paths.data_dir, &path) {
+                app.dialog().message(e.to_string()).title("Torrent Client").kind(MessageDialogKind::Error).show(|_| {});
+            }
+        }
+        if let Some(w) = app.get_webview_window("main") {
+            send_info(&w, &state);
+        }
+    });
+}
+
 /// A request of the page: tcshell:<command>?<argument>
 fn serve_page(app: &AppHandle, request: &Url) {
     let argument = percent_decode(request.query().unwrap_or_default());
     match request.path() {
         "reveal" => reveal(Path::new(&argument)),
+        "play" => play(app, &argument),
+        "choose-player" => choose_player(app),
         "autostart" => {
             let autolaunch = app.autolaunch();
             if let Err(e) = if argument == "on" { autolaunch.enable() } else { autolaunch.disable() } {

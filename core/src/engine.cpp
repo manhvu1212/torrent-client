@@ -46,6 +46,10 @@ std::tm local_time()
 	return tm;
 }
 
+// Milliseconds between the deadlines of neighbouring pieces. With a small value libtorrent works on all of them at once,
+// and the first one is late.
+constexpr int piece_interval = 1000;
+
 constexpr lt::torrent_flags_t user_paused(lt::torrent_flags_t flags)
 {
 	// Torrents that wait for their turn are paused too, but stay auto-managed.
@@ -86,11 +90,17 @@ engine::engine(store& db, std::string const& default_download_dir, json::object 
 		catch (std::exception const& e) { log("warn", "ignoring the saved DHT state", {{"error", e.what()}}); }
 	}
 	m_mode = m_settings.mode(local_time());
-	params.settings = m_settings.pack(m_mode == 1);
+	if (std::string const name = m_settings.text("network_interface"); !name.empty())
+	{
+		m_interface = find_interface(name);
+		m_offline = m_interface.addresses.empty();
+		if (m_offline) log("warn", "waiting for the network adapter", {{"name", name}});
+	}
+	params.settings = pack();
 	m_session = std::make_unique<lt::session>(std::move(params));
 	m_default_classes = m_session->get_peer_class_filter();
 	apply_peer_classes();
-	if (m_mode == 2) m_session->pause();
+	if (m_mode == 2 || m_offline) m_session->pause();
 	if (std::string const file = m_settings.text("ip_filter_file"); !file.empty())
 	{
 		try
@@ -138,6 +148,8 @@ void engine::load()
 		e.dirty = row.dirty;
 		e.label = std::move(row.label);
 		e.exempt = row.exempt;
+		e.ratio_limit = row.ratio_limit;
+		e.time_limit = row.time_limit;
 		entries.emplace(row.id, std::move(e));
 	}
 
@@ -183,6 +195,7 @@ void engine::stop()
 	std::vector<lt::torrent_handle> handles, unfinished;
 	{
 		std::lock_guard const lock(m_mutex);
+		m_readers.clear(); // they belong to connections that have ended
 		for (auto const& [id, e] : m_torrents)
 		{
 			handles.push_back(e.handle);
@@ -303,6 +316,28 @@ void engine::handle(lt::alert* a)
 		}
 		for (auto const id : newly_dirty) m_db.set_dirty(id, true);
 	}
+	else if (auto const* rp = lt::alert_cast<lt::read_piece_alert>(a))
+	{
+		if (!rp->handle.is_valid()) return; // remove() has told the readers
+		std::vector<piece_handler> readers;
+		{
+			std::lock_guard const lock(m_mutex);
+			auto const i = m_readers.find({to_id(rp->handle.userdata()), static_cast<int>(rp->piece)});
+			if (i == m_readers.end()) return;
+			readers = std::move(i->second);
+			m_readers.erase(i);
+		}
+		if (rp->error == boost::system::errc::operation_canceled)
+		{
+			// begin_reading() has cleared all deadlines. The readers still want it.
+			auto const piece = static_cast<int>(rp->piece);
+			std::int64_t const id = to_id(rp->handle.userdata());
+			for (auto& reader : readers) read_piece(id, piece, std::move(reader));
+			return;
+		}
+		if (rp->error) log("warn", "cannot read a piece", {{"detail", rp->message()}});
+		for (auto const& reader : readers) reader(rp->error ? piece_data{} : piece_data{rp->buffer, rp->size});
+	}
 	else if (auto const* m = lt::alert_cast<lt::metadata_received_alert>(a)) request_resume(m->handle);
 	else if (auto const* t = lt::alert_cast<lt::torrent_finished_alert>(a))
 	{
@@ -381,43 +416,90 @@ void engine::apply_peer_classes()
 	m_session->set_peer_class_filter(all_limited);
 }
 
+// The caller holds m_settings_mutex, or is the constructor.
+lt::settings_pack engine::pack()
+{
+	auto p = m_settings.pack(m_settings.mode(local_time()) == 1, m_interface.addresses.empty() ? "" : m_interface.device);
+	// Seconds of requests that every peer has in its queue. libtorrent only sends urgent requests to peers with less than two
+	// seconds, so with the usual three a viewer waits for everything else first (20 s instead of 2 with one slow seeder).
+	std::lock_guard const lock(m_mutex);
+	p.set_int(lt::settings_pack::request_queue_time, m_watching ? 1 : 3);
+	return p;
+}
+
+json::array engine::interfaces()
+{
+	json::array a;
+	for (auto const& n : net_interfaces())
+		a.push_back(json::object{{"name", n.name}, {"up", !n.addresses.empty()}, {"addresses", json::array(n.addresses.begin(), n.addresses.end())}});
+	return a;
+}
+
+// libtorrent binds its sockets to the adapter, so nothing leaks in the second before this notices that a VPN is down.
+void engine::apply_interface()
+{
+	std::lock_guard const lock(m_settings_mutex);
+	std::string const name = m_settings.text("network_interface");
+	net_interface now = name.empty() ? net_interface{} : find_interface(name);
+	bool const offline = !name.empty() && now.addresses.empty();
+	if (offline == m_offline && now.name == m_interface.name && now.device == m_interface.device && now.addresses == m_interface.addresses) return;
+	m_interface = std::move(now);
+	if (offline) m_session->pause();
+	m_session->apply_settings(pack());
+	m_session->reopen_network_sockets(lt::session_handle::reopen_map_ports);
+	if (!offline && m_mode != 2) m_session->resume();
+	if (!name.empty())
+		log(offline ? "warn" : "info", offline ? "the network adapter is gone, waiting for it" : "using the network adapter", {{"name", name}});
+	std::lock_guard const inner(m_mutex);
+	m_offline = offline;
+	if (offline) m_listen_port = 0;
+	for (auto const& [id, e] : m_torrents) m_changed.insert(id);
+}
+
 void engine::apply_schedule()
 {
 	std::lock_guard const lock(m_settings_mutex);
 	int const mode = m_settings.mode(local_time());
 	if (mode == m_mode) return;
-	m_session->apply_settings(m_settings.pack(mode == 1));
+	m_session->apply_settings(pack());
 	if (mode == 2) m_session->pause();
-	else if (m_mode == 2) m_session->resume();
+	else if (m_mode == 2 && !m_offline) m_session->resume();
 	log("info", "speed mode", {{"mode", mode}});
 	std::lock_guard const inner(m_mutex);
 	m_mode = mode;
 	for (auto const& [id, e] : m_torrents) m_changed.insert(id); // their state may read differently now
 }
 
+std::int64_t engine::seeding_time(entry const& e) const
+{
+	auto seeding = std::chrono::duration_cast<std::chrono::seconds>(e.status.finished_duration);
+	// A torrent without traffic sends no updates, so add the time since the last one.
+	if (e.status.is_finished && !(e.status.flags & lt::torrent_flags::paused) && m_mode != 2 && !m_offline)
+		seeding += std::chrono::duration_cast<std::chrono::seconds>(clk::now() - e.updated);
+	return seeding.count();
+}
+
 void engine::apply_seed_limits()
 {
-	std::int64_t ratio = 0, minutes = 0;
+	std::int64_t all_ratio = 0, all_minutes = 0;
 	{
 		std::lock_guard const lock(m_settings_mutex);
-		ratio = m_settings.integer("seed_ratio_limit");
-		minutes = m_settings.integer("seed_time_limit");
+		all_ratio = m_settings.integer("seed_ratio_limit");
+		all_minutes = m_settings.integer("seed_time_limit");
 	}
-	if (ratio == 0 && minutes == 0) return;
 	std::vector<std::pair<std::int64_t, lt::torrent_handle>> reached;
 	{
 		std::lock_guard const lock(m_mutex);
 		for (auto const& [id, e] : m_torrents)
 		{
 			auto const& s = e.status;
+			std::int64_t const ratio = e.ratio_limit == -2 ? all_ratio : e.ratio_limit, minutes = e.time_limit == -2 ? all_minutes : e.time_limit;
+			if (ratio <= 0 && minutes <= 0) continue;
 			if (!s.is_finished || !s.has_metadata || e.exempt || user_paused(s.flags)) continue;
 			// An own torrent was never downloaded; then its size counts.
 			std::int64_t const base = std::max<std::int64_t>(s.all_time_download, s.total_wanted);
-			auto seeding = std::chrono::duration_cast<std::chrono::seconds>(s.finished_duration);
-			// A torrent without traffic sends no updates, so add the time since the last one.
-			if (!(s.flags & lt::torrent_flags::paused) && m_mode != 2) seeding += std::chrono::duration_cast<std::chrono::seconds>(clk::now() - e.updated);
 			if ((ratio > 0 && base > 0 && double(s.all_time_upload) * 100 >= double(ratio) * double(base))
-				|| (minutes > 0 && seeding.count() >= minutes * 60))
+				|| (minutes > 0 && seeding_time(e) >= minutes * 60))
 				reached.emplace_back(id, e.handle);
 		}
 	}
@@ -472,7 +554,9 @@ void engine::scan_watch_dir()
 void engine::tick()
 {
 	publish();
+	apply_interface();
 	apply_schedule();
+	apply_watching();
 	apply_seed_limits();
 	if (clk::now() >= m_next_scan)
 	{
@@ -553,7 +637,7 @@ json::object engine::to_json(std::int64_t id, entry const& e) const
 	json::object o;
 	o["id"] = id;
 	o["name"] = s.name;
-	o["state"] = state_name(s, m_mode == 2, e.on_disk);
+	o["state"] = state_name(s, m_mode == 2 || m_offline, e.on_disk);
 	o["error"] = s.errc ? json::value(s.errc.message()) : none;
 	o["info_hash_v1"] = s.info_hashes.has_v1() ? json::value(to_text(s.info_hashes.v1)) : none;
 	o["info_hash_v2"] = s.info_hashes.has_v2() ? json::value(to_text(s.info_hashes.v2)) : none;
@@ -573,8 +657,15 @@ json::object engine::to_json(std::int64_t id, entry const& e) const
 	o["queue_position"] = static_cast<int>(s.queue_position);
 	o["sequential"] = bool(s.flags & lt::torrent_flags::sequential_download);
 	o["super_seeding"] = bool(s.flags & lt::torrent_flags::super_seeding);
+	o["seed_ratio_limit"] = e.ratio_limit;
+	o["seed_time_limit"] = e.time_limit;
+	o["seeding_time"] = seeding_time(e);
 	o["added_at"] = std::int64_t(s.added_time);
 	o["completed_at"] = s.completed_time > 0 ? json::value(std::int64_t(s.completed_time)) : none;
+	auto const last = std::max(s.last_download, s.last_upload); // on another clock; zero or less means never
+	o["last_activity"] = last.time_since_epoch().count() > 0
+		? std::int64_t(std::time(nullptr)) - std::chrono::duration_cast<std::chrono::seconds>(lt::clock_type::now() - last).count()
+		: std::int64_t(s.added_time);
 	return o;
 }
 
@@ -590,6 +681,7 @@ json::object engine::status_locked() const
 	o["listen_port"] = m_listen_port;
 	o["mode"] = m_mode == 0 ? "normal" : m_mode == 1 ? "limited" : "stopped";
 	o["ip_filter_rules"] = m_ip_rules;
+	o["offline"] = m_offline;
 	return o;
 }
 
@@ -727,6 +819,7 @@ void engine::remove(std::int64_t id, bool delete_files)
 		m_changed.erase(id);
 		m_removed.insert(id);
 	}
+	fail_readers(id);
 	m_db.remove_torrent(id);
 	m_session->remove_torrent(h, delete_files ? lt::session::delete_files : lt::remove_flags_t{});
 	log("info", "torrent removed", {{"id", id}, {"delete_files", delete_files}});
@@ -734,7 +827,7 @@ void engine::remove(std::int64_t id, bool delete_files)
 
 json::object engine::patch(std::int64_t id, json::object const& r)
 {
-	only_keys(r, {"paused", "sequential", "super_seeding", "download_limit", "upload_limit", "queue", "save_path", "label"});
+	only_keys(r, {"paused", "sequential", "super_seeding", "download_limit", "upload_limit", "queue", "save_path", "label", "seed_ratio_limit", "seed_time_limit"});
 	entry const current = find(id);
 	auto const h = current.handle;
 	constexpr std::int64_t max = std::numeric_limits<int>::max();
@@ -751,6 +844,21 @@ json::object engine::patch(std::int64_t id, json::object const& r)
 	bool const super_seeding = r.contains("super_seeding") && boolean(r, "super_seeding");
 	std::string const label = r.contains("label") ? text(r, "label") : "";
 
+	std::int64_t const ratio_limit = r.contains("seed_ratio_limit") ? integer(r.at("seed_ratio_limit"), "seed_ratio_limit", -2, 1000000) : current.ratio_limit;
+	std::int64_t const time_limit = r.contains("seed_time_limit") ? integer(r.at("seed_time_limit"), "seed_time_limit", -2, max) : current.time_limit;
+
+	if (r.contains("seed_ratio_limit") || r.contains("seed_time_limit"))
+	{
+		m_db.set_seed_limits(id, ratio_limit, time_limit);
+		std::lock_guard const lock(m_mutex);
+		if (auto const i = m_torrents.find(id); i != m_torrents.end())
+		{
+			i->second.ratio_limit = ratio_limit;
+			i->second.time_limit = time_limit;
+			i->second.exempt = false;
+		}
+		m_changed.insert(id);
+	}
 	if (r.contains("label"))
 	{
 		m_db.set_label(id, label);
@@ -862,6 +970,146 @@ json::object engine::pieces(std::int64_t id)
 	return o;
 }
 
+engine::file_place engine::file(std::int64_t id, int index)
+{
+	auto const h = find(id).handle;
+	auto const ti = h.torrent_file();
+	if (!ti) throw api_error(409, "no_metadata", "the file list is not known yet");
+	auto const& fs = ti->layout();
+	lt::file_index_t const i(index);
+	if (index < 0 || index >= fs.num_files() || fs.pad_file_at(i)) throw api_error(404, "not_found", "no such file");
+	return {fs.file_path(i), '"' + to_text(ti->info_hashes().get_best()) + "-" + std::to_string(index) + '"', fs.file_size(i),
+		fs.file_offset(i), fs.piece_length()};
+}
+
+void engine::prepare_stream(std::int64_t id, int index)
+{
+	file_place const f = file(id, index);
+	entry const e = find(id);
+	if (e.status.is_seeding) return;
+	lt::file_index_t const i(index);
+	if (e.handle.file_priority(i) == lt::dont_download) e.handle.file_priority(i, lt::default_priority);
+	if (e.status.flags & lt::torrent_flags::paused)
+	{
+		e.handle.clear_error();
+		e.handle.set_flags(lt::torrent_flags::auto_managed);
+		e.handle.queue_position_top(); // otherwise it could wait for other downloads
+		e.handle.resume();
+	}
+	constexpr std::int64_t edge = 2 * 1024 * 1024;
+	if (f.size == 0) return;
+	auto const get = [&](std::int64_t from, std::int64_t to) {
+		for (auto p = from / f.piece_length; p <= (to - 1) / f.piece_length; ++p)
+			e.handle.set_piece_deadline(lt::piece_index_t(int(p)), 0);
+	};
+	get(f.offset, f.offset + std::min(edge, f.size));
+	get(f.offset + std::max<std::int64_t>(f.size - edge, 0), f.offset + f.size);
+}
+
+lt::torrent_handle engine::handle_of(std::int64_t id)
+{
+	std::lock_guard const lock(m_mutex);
+	auto const i = m_torrents.find(id);
+	return i == m_torrents.end() ? lt::torrent_handle{} : i->second.handle;
+}
+
+void engine::fail_readers(std::int64_t id)
+{
+	std::vector<piece_handler> readers;
+	{
+		std::lock_guard const lock(m_mutex);
+		for (auto i = m_readers.lower_bound({id, 0}); i != m_readers.end() && i->first.first == id; i = m_readers.erase(i))
+			for (auto& r : i->second) readers.push_back(std::move(r));
+	}
+	for (auto const& r : readers) r({});
+}
+
+void engine::read_piece(std::int64_t id, int piece, piece_handler handler)
+{
+	{
+		std::lock_guard const lock(m_mutex);
+		m_readers[{id, piece}].push_back(std::move(handler));
+	}
+	ask_again(id, piece);
+}
+
+void engine::ask_again(std::int64_t id, int piece)
+{
+	// libtorrent answers with a read_piece_alert, at once when the piece is there.
+	try { handle_of(id).set_piece_deadline(lt::piece_index_t(piece), 0, lt::torrent_handle::alert_when_available); }
+	catch (lt::system_error const&) { fail_readers(id); }
+}
+
+void engine::apply_watching()
+{
+	std::lock_guard const lock(m_settings_mutex);
+	{
+		std::lock_guard const inner(m_mutex);
+		if (m_watching == !m_expected.empty()) return;
+		m_watching = !m_expected.empty();
+	}
+	m_session->apply_settings(pack());
+}
+
+void engine::begin_reading(std::int64_t id, int piece)
+{
+	// Usually the viewer has jumped. Without this, requests for the old position would use the bandwidth for seconds.
+	auto const h = handle_of(id);
+	std::vector<int> others;
+	{
+		std::lock_guard const lock(m_mutex);
+		for (auto i = m_expected.lower_bound({id, 0}); i != m_expected.end() && i->first.first == id; ++i) others.push_back(i->first.second);
+	}
+	try
+	{
+		if (h.have_piece(lt::piece_index_t(piece))) return;
+		h.clear_piece_deadlines(); // readers that wait for one of them ask again, see handle()
+		for (int const p : others) h.piece_priority(lt::piece_index_t(p), lt::default_priority); // clearing has made it low
+		h.set_piece_deadline(lt::piece_index_t(piece), 0); // the first one after clearing makes libtorrent cancel all requests
+	}
+	catch (lt::system_error const&) {}
+}
+
+void engine::expect_pieces(std::int64_t id, int from, int to, int now)
+{
+	auto const h = handle_of(id);
+	{
+		std::lock_guard const lock(m_mutex);
+		for (int p = from; p < to; ++p) ++m_expected[{id, p}];
+	}
+	apply_watching(); // tick() ends it
+	try { for (int p = from; p < to; ++p) h.set_piece_deadline(lt::piece_index_t(p), piece_interval * (p - now)); }
+	catch (lt::system_error const&) {}
+}
+
+void engine::forget_pieces(std::int64_t id, int index, int from, int to)
+{
+	std::vector<lt::piece_index_t> dropped;
+	{
+		std::lock_guard const lock(m_mutex);
+		for (int p = from; p < to; ++p)
+		{
+			auto const i = m_expected.find({id, p});
+			if (i == m_expected.end() || --i->second > 0) continue;
+			m_expected.erase(i);
+			dropped.emplace_back(p);
+		}
+	}
+	if (dropped.empty()) return;
+	try
+	{
+		auto const h = handle_of(id);
+		auto const priority = h.file_priority(lt::file_index_t(index));
+		for (auto const p : dropped)
+		{
+			if (h.have_piece(p)) continue;
+			h.reset_piece_deadline(p); // leaves the piece with a low priority
+			h.piece_priority(p, priority);
+		}
+	}
+	catch (lt::system_error const&) {}
+}
+
 json::array engine::peers(std::int64_t id)
 {
 	std::vector<lt::peer_info> peers;
@@ -920,6 +1168,15 @@ fetch_options engine::fetch_via()
 {
 	std::lock_guard const lock(m_settings_mutex);
 	fetch_options o;
+	if (std::string const name = m_settings.text("network_interface"); !name.empty())
+	{
+		auto const n = find_interface(name);
+		if (n.addresses.empty()) throw api_error(503, "offline", "the network adapter \"" + name + "\" is not connected");
+		o.device = n.device;
+		o.index_v4 = n.index_v4;
+		o.index_v6 = n.index_v6;
+		return o;
+	}
 	o.local_address = m_settings.text("listen_address");
 	if (std::string const type = m_settings.text("proxy_type"); type != "none")
 	{
@@ -954,7 +1211,15 @@ json::object engine::patch_settings(json::object const& r)
 	m_settings = std::move(next);
 	std::string const saved = json::serialize(m_settings.values());
 	m_db.set("settings", {saved.begin(), saved.end()});
-	m_session->apply_settings(m_settings.pack(m_settings.mode(local_time()) == 1)); // apply_schedule() does the rest
+	if (r.contains("network_interface"))
+	{
+		// Nothing may use another adapter from here on; the next tick opens the new one.
+		std::string const name = m_settings.text("network_interface");
+		m_interface = {};
+		m_interface.name = name.empty() ? "?" : name; // differs from what apply_interface() will find
+		if (!name.empty()) m_session->pause();
+	}
+	m_session->apply_settings(pack()); // apply_schedule() does the rest
 	if (r.contains("limit_local_peers")) apply_peer_classes(); // counts for new connections
 	if (m_settings.pex() != had_pex)
 	{

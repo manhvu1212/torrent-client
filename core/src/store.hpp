@@ -21,6 +21,7 @@ public:
 		bool dirty;
 		std::string label;
 		bool exempt; // keeps seeding although a seed limit is reached, because the user resumed it
+		std::int64_t ratio_limit, time_limit; // see engine::entry
 	};
 	struct feed_row
 	{
@@ -53,6 +54,7 @@ public:
 	void clear_all_dirty();
 	void set_label(std::int64_t id, std::string const& label);
 	void set_exempt(std::int64_t id, bool exempt);
+	void set_seed_limits(std::int64_t id, std::int64_t ratio, std::int64_t time); // also ends the exemption
 	void remove_torrent(std::int64_t id);
 
 	std::vector<feed_row> feeds();

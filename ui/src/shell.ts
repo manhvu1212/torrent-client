@@ -1,11 +1,15 @@
 import type { Source } from './api'
 
-// The desktop shell (desktop/) shows this page in a window. The page asks it for things a browser cannot do by
-// navigating to tcshell: addresses, which the shell handles and cancels. The shell answers through window.shell.
+// The desktop shell (desktop/) and the Android app (android/) show this page in a window. The page asks them for things a
+// browser cannot do by navigating to tcshell: addresses, which they handle and cancel. They answer through window.shell.
 
-export const inShell = sessionStorage.getItem('shell') === '1'
+/** '1' = desktop, 'android', or null in an ordinary browser. */
+export const shellKind = sessionStorage.getItem('shell')
+/** The desktop shell runs on the computer with the files. */
+export const inShell = shellKind === '1'
 
-export interface ShellInfo { autostart: boolean }
+/** `player` is the name of the media player that playOutside() starts; null = not chosen yet. */
+export interface ShellInfo { autostart: boolean; player: string | null }
 export let shellInfo: ShellInfo | null = null
 
 declare global {
@@ -16,13 +20,14 @@ declare global {
 
 let openHandler: ((sources: Source[]) => void) | null = null
 let waiting: Source[] = []
+let infoHandler: (() => void) | null = null
 let folderHandler: ((path: string | null) => void) | null = null
 
 window.shell = {
   // Can arrive before the page is ready.
   open: sources => { if (openHandler) openHandler(sources); else waiting.push(...sources) },
   folder: path => { folderHandler?.(path); folderHandler = null },
-  info: info => { shellInfo = info },
+  info: info => { shellInfo = info; infoHandler?.(); infoHandler = null },
 }
 
 export function onOpen(handler: (sources: Source[]) => void) {
@@ -40,6 +45,13 @@ const pick = (command: string, current: string) =>
   new Promise<string | null>(resolve => { folderHandler = resolve; ask(command, current) })
 export const pickFolder = (current: string) => pick('pick-folder', current)
 export const pickFile = (current: string) => pick('pick-file', current)
+
+/** Opens an address of this server in VLC or another media player. */
+export const playOutside = (url: string) => ask('play', url)
+export const choosePlayer = () => new Promise<void>(resolve => { infoHandler = resolve; ask('choose-player', '') })
+
+/** Only in the Android app: back to the screen where a computer is chosen. */
+export const disconnect = () => ask('disconnect', '')
 
 /** Start together with Windows, without a window. */
 export function setAutostart(on: boolean) {

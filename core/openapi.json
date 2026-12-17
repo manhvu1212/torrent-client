@@ -510,7 +510,7 @@
     },
     "/remote": {
       "get": {
-        "summary": "State of the port for other devices (settings remote_enabled and remote_port)",
+        "summary": "State of the ports for other devices and for programs that know qBittorrent",
         "responses": {
           "200": {
             "description": "OK",
@@ -868,6 +868,93 @@
           }
         }
       }
+    },
+    "/torrents/{id}/files/{index}/play": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "name": "index",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Get the address of a file for a media player, also while it is still downloading",
+        "description": "Starts the torrent, includes the file when it was skipped, and gets both ends of the file first. The address supports Range requests; pieces at the position of the reader are downloaded first. It needs no token: it holds a key that opens this one file only.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "Relative to the address of this server: /stream/<key>/<torrent>/<file>/<name>"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "type": "integer"
+                    },
+                    "type": {
+                      "type": "string",
+                      "description": "MIME type"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/interfaces": {
+      "get": {
+        "summary": "Network adapters, for the setting network_interface",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "up": {
+                        "type": "boolean"
+                      },
+                      "addresses": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -998,6 +1085,10 @@
           "ip_filter_rules": {
             "type": "integer",
             "description": "0 = no filter"
+          },
+          "offline": {
+            "type": "boolean",
+            "description": "The adapter in the setting network_interface has no address; nothing is sent or received"
           }
         }
       },
@@ -1107,6 +1198,17 @@
           "super_seeding": {
             "type": "boolean",
             "description": "For the first seeder: hands out every piece as few times as possible"
+          },
+          "seed_ratio_limit": {
+            "type": "integer",
+            "minimum": -2,
+            "maximum": 1000000,
+            "description": "Stop seeding at this ratio in percent; -2 = as in the settings, -1 or 0 = never"
+          },
+          "seed_time_limit": {
+            "type": "integer",
+            "minimum": -2,
+            "description": "Stop seeding after this many minutes; -2 = as in the settings, -1 or 0 = never"
           }
         }
       },
@@ -1224,6 +1326,25 @@
           "super_seeding": {
             "type": "boolean",
             "description": "For the first seeder: hands out every piece as few times as possible"
+          },
+          "seed_ratio_limit": {
+            "type": "integer",
+            "minimum": -2,
+            "maximum": 1000000,
+            "description": "Stop seeding at this ratio in percent; -2 = as in the settings, -1 or 0 = never"
+          },
+          "seed_time_limit": {
+            "type": "integer",
+            "minimum": -2,
+            "description": "Stop seeding after this many minutes; -2 = as in the settings, -1 or 0 = never"
+          },
+          "seeding_time": {
+            "type": "integer",
+            "description": "Seconds"
+          },
+          "last_activity": {
+            "type": "integer",
+            "description": "Last time that data was received or sent; the time of adding when there was none"
           }
         }
       },
@@ -1375,6 +1496,31 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 65535
+          },
+          "network_interface": {
+            "type": "string",
+            "description": "Name of the only network adapter to use, for example that of a VPN; empty = all. Without it everything stops until it is back. Host names are still resolved by the system. Cannot be combined with a proxy."
+          },
+          "webtorrent": {
+            "type": "boolean",
+            "description": "Exchange data with browsers (WebRTC) for torrents with a ws:// or wss:// tracker. Always off while network_interface or listen_address is set, because WebRTC tells peers the addresses of all adapters."
+          },
+          "stun_server": {
+            "type": "string",
+            "description": "host:port that WebTorrent asks for the own public address; empty = none"
+          },
+          "qbt_enabled": {
+            "type": "boolean",
+            "description": "Offer the API of qBittorrent (/api/v2) to programs such as Sonarr and Radarr: on 127.0.0.1:qbt_port and on the other open ports. The password is the access token, the user name does not matter."
+          },
+          "qbt_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "webhook_url": {
+            "type": "string",
+            "description": "http(s) address that gets a POST with {event: \"finished\" | \"error\", name, torrent} ; empty = none"
           }
         }
       },
@@ -1406,6 +1552,16 @@
               "type": "string"
             },
             "description": "Addresses of this computer in the home network"
+          },
+          "qbt_open": {
+            "type": "boolean",
+            "description": "The port for programs that know qBittorrent (settings qbt_enabled and qbt_port)"
+          },
+          "qbt_error": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

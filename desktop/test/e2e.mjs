@@ -99,6 +99,19 @@ try {
   await until('added', async () => (await call('GET', '/torrents')).some(x => x.name === name))
   step('a .torrent file with a Vietnamese name is opened and added')
 
+  // A stand-in for the media player writes down what it was started with.
+  const player = join(root, 'player.cmd'), heard = join(root, 'heard.txt')
+  writeFileSync(player, `@echo %1>>"${heard}"\r\n`)
+  writeFileSync(join(data, 'player.txt'), player)
+  const added = (await call('GET', '/torrents')).find(x => x.name === name)
+  const { path } = await call('POST', `/torrents/${added.id}/files/0/play`), film = api().url + path.replace(/[^/]*$/, 'film.mkv')
+  const play = url => w.js(`void (location.href = 'tcshell:play?' + encodeURIComponent(${JSON.stringify(url)}))`)
+  for (const foreign of ['http://127.0.0.1:1/stream/x', 'calc.exe', api().url + '/api/v1/status']) await play(foreign)
+  await play(film)
+  await until('player', () => readFileSync(heard, 'utf8').includes('film.mkv'))
+  assert.equal(readFileSync(heard, 'utf8').trim().split(/\s+/).length, 1)
+  step('the media player is started with addresses of this core only')
+
   await Promise.all(Array.from({ length: 10000 }, (_, i) =>
     call('POST', '/torrents', { magnet: `magnet:?xt=urn:btih:${(i + 1).toString(16).padStart(40, '0')}&dn=Torrent ${i}`, paused: true })))
   await until('10 001 rows', () => w.js(`document.querySelector('.rows').getAttribute('aria-rowcount') === '10002'`), 30000)

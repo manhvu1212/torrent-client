@@ -9,7 +9,7 @@ const paths = {
   remove: 'M5 7h14M10 4h4M7 7l1 13h8l1-13', search: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20 20',
   settings: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM8 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
   create: 'M6 3h8l4 4v14H6zM12 10v7M8.5 13.5h7', rss: 'M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8M6 18h.01', tag: 'M4 4h8l8 8-8 8-8-8zM8 8h.01',
-  close: 'M6 6l12 12M18 6 6 18', down: 'M12 5v13M6.5 12.5 12 18l5.5-5.5', up: 'M12 19V6M6.5 11.5 12 6l5.5 5.5',
+  close: 'M6 6l12 12M18 6 6 18', play: 'M8 5.5v13l10.5-6.5z', down: 'M12 5v13M6.5 12.5 12 18l5.5-5.5', up: 'M12 19V6M6.5 11.5 12 6l5.5 5.5',
 }
 export const Icon = ({ name }: { name: keyof typeof paths }) => (
   <svg className={`icon icon-${name}`} viewBox="0 0 24 24" aria-hidden="true"><path d={paths[name]} /></svg>
@@ -26,7 +26,7 @@ export const Progress = ({ torrent }: { torrent: Torrent }) => (
   </span>
 )
 
-export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+export function Dialog({ title, onClose, children, wide, className = '' }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; className?: string }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const d = ref.current!
@@ -36,7 +36,7 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
     return () => d.close()
   }, [])
   return (
-    <dialog ref={ref} className={wide ? 'wide' : ''} aria-labelledby="dialog-title" onCancel={e => { e.preventDefault(); onClose() }}>
+    <dialog ref={ref} className={wide ? 'wide' : className} aria-labelledby="dialog-title" onCancel={e => { e.preventDefault(); onClose() }}>
       <header>
         <h2 id="dialog-title">{title}</h2>
         <button type="button" className="quiet" onClick={onClose} aria-label={t('close')}><Icon name="close" /></button>

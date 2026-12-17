@@ -1,10 +1,11 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { AddDialog } from './AddDialog'
-import { api, fileToSource, linksIn, setToken, type Source, type Torrent } from './api'
+import { api, fileToSource, linksIn, setToken, type Source, type Torrent, type TorrentFile } from './api'
 import { CreateDialog } from './CreateDialog'
 import { Details } from './Details'
 import { rate, t, type Key } from './i18n'
 import { copy, Dialog, Icon, LabelInput } from './parts'
+import { mainFile, Player } from './Player'
 import { Rss } from './Rss'
 import { SettingsDialog } from './SettingsDialog'
 import { inShell, onOpen, reveal } from './shell'
@@ -70,6 +71,7 @@ function Main() {
   const [adding, setAdding] = useState<Source[] | null>(null)
   const [removing, setRemoving] = useState(false)
   const [settings, setSettings] = useState(false)
+  const [playing, setPlaying] = useState<{ id: number; file: TorrentFile; files: TorrentFile[] } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [toast, setToast] = useState<{ text: string; bad: boolean } | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -130,7 +132,13 @@ function Main() {
     },
   }
 
+  const play = (id: number) => void act(async () => {
+    const files = await api.files(id), file = mainFile(files)
+    if (!file) throw new Error(t('nothingToPlay'))
+    setPlaying({ id, file, files })
+  })
   const menuItems: ([string, () => void] | null)[] = [
+    first?.has_metadata ? [t('play'), () => play(first.id)] : null,
     canResume ? [t('resume'), () => void pause(false)] : null,
     canPause ? [t('pause'), () => void pause(true)] : null,
     inShell && first ? [t('openFolder'), () => reveal(`${first.save_path}/${first.has_metadata ? first.name : ''}`)] : null,
@@ -182,7 +190,7 @@ function Main() {
               ? <p className="faint">{t('noMatch')}</p>
               : <><h1>{t('emptyTitle')}</h1><p className="faint">{t('emptyText')}</p></>}
             </div>}
-        {!rss && first && <Details torrent={first} act={act} />}
+        {!rss && first && <Details torrent={first} act={act} onPlay={(id, file, files) => setPlaying({ id, file, files })} />}
       </main>
 
       <footer className="statusbar">
@@ -196,7 +204,7 @@ function Main() {
               </button>
               <span className="spacer" />
               <span className="faint">{t('dhtNodes', { n: status!.dht_nodes })}</span>
-              <span className={status!.listen_port ? 'faint' : 'bad'}>{status!.listen_port ? t('port', { n: status!.listen_port }) : t('portClosed')}</span>
+              <span className={status!.listen_port ? 'faint' : 'bad'}>{status!.offline ? t('offline') : status!.listen_port ? t('port', { n: status!.listen_port }) : t('portClosed')}</span>
             </>
           : <span className="bad" role="status">{t('connecting')}</span>}
       </footer>
@@ -211,6 +219,7 @@ function Main() {
       {creating && <CreateDialog onClose={() => setCreating(false)} />}
       {labelling && selection.size > 0 && <LabelDialog initial={chosen[0]!.label} onClose={() => setLabelling(false)}
         onSave={text => { setLabelling(false); void each(id => api.patch(id, { label: text })) }} />}
+      {playing && <Player {...playing} onClose={() => setPlaying(null)} onError={text => setToast({ text, bad: true })} />}
       {settings && <SettingsDialog onClose={() => setSettings(false)} />}
       {removing && selection.size > 0 && (
         <RemoveDialog torrents={chosen} onClose={() => setRemoving(false)}

@@ -10,7 +10,7 @@ FROM tc-spike AS test
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl libsqlite3-0 libcurl4t64 libpugixml1v5 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /build/core/torrent-core /usr/local/bin/torrent-core
 COPY core/tests /src/core/tests
-COPY bench/helper.py /src/bench/helper.py
+COPY bench/helper.py bench/ws_tracker.py /src/bench/
 ENV PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8
 CMD ["python3", "/src/core/tests/test_core.py", "/usr/local/bin/torrent-core", "/usr/local/bin/tc"]
 

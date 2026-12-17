@@ -27,6 +27,10 @@ export interface Torrent {
   label: string
   added_at: number
   completed_at: number | null
+  seed_ratio_limit: number
+  seed_time_limit: number
+  seeding_time: number
+  last_activity: number
   download_limit?: number
   upload_limit?: number
 }
@@ -41,6 +45,7 @@ export interface Status {
   listen_port: number
   mode: 'normal' | 'limited' | 'stopped'
   ip_filter_rules: number
+  offline: boolean
 }
 
 export interface TorrentFile { index: number; path: string; size: number; done: number; priority: number }
@@ -58,7 +63,8 @@ export interface Rule {
   name: string; enabled: boolean; filter: string; feeds: number[]; label: string; save_path: string; paused: boolean; once_per_episode: boolean
 }
 export interface Creation { state: 'idle' | 'running' | 'done' | 'failed'; name: string | null; progress: number | null; error: string | null; torrent: string | null }
-export interface Remote { open: boolean; error: string | null; addresses: string[] }
+export interface Remote { open: boolean; error: string | null; addresses: string[]; qbt_open: boolean; qbt_error: string | null }
+export interface Adapter { name: string; up: boolean; addresses: string[] }
 
 /** Where a new torrent comes from. `torrent` is the file as base64. */
 export type Source = { magnet: string } | { url: string } | { torrent: string; name: string }
@@ -71,7 +77,7 @@ const TOKEN = 'token'
 const fragment = new URLSearchParams(location.hash.slice(1))
 if (fragment.has('token')) {
   sessionStorage.setItem(TOKEN, fragment.get('token')!)
-  if (fragment.has('shell')) sessionStorage.setItem('shell', '1')
+  if (fragment.has('shell')) sessionStorage.setItem('shell', fragment.get('shell')!)
   history.replaceState(null, '', location.pathname)
 }
 
@@ -125,6 +131,8 @@ export const api = {
   creation: () => call<Creation>('GET', '/create'),
   create: (request: Record<string, unknown>) => call<Creation>('POST', '/create', request),
   cancelCreation: () => call<void>('DELETE', '/create'),
+  play: (id: number, index: number) => call<{ path: string; name: string; size: number; type: string }>('POST', `/torrents/${id}/files/${index}/play`),
+  interfaces: () => call<Adapter[]>('GET', '/interfaces'),
   remote: () => call<Remote>('GET', '/remote'),
   settings: () => call<Settings>('GET', '/settings'),
   patchSettings: (change: Settings) => call<Settings>('PATCH', '/settings', change),

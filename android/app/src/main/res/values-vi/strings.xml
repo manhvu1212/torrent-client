@@ -1,0 +1,14 @@
+<resources>
+    <string name="connect_title">Kết nối với máy tính</string>
+    <string name="connect_help">Trên máy tính, mở Torrent Client, vào Cài đặt, mục Thiết bị khác, bật lên rồi dán link kèm mã truy cập vào đây. Hoặc quét mã QR bằng camera, mở trang đó, rồi chọn “Mở trong app” ở phần cài đặt. Điện thoại phải ở cùng mạng.</string>
+    <string name="connect">Kết nối</string>
+    <string name="connect_to">Kết nối app này với %1$s?</string>
+    <string name="bad_link">Đây không phải link kèm mã truy cập.</string>
+    <string name="no_link">Không có link magnet hay địa chỉ nào trong đoạn này.</string>
+    <string name="bad_file">Đây không phải file torrent.</string>
+    <string name="no_answer">Máy tính không trả lời</string>
+    <string name="no_answer_help">%1$s: %2$s\n\nTorrent Client có đang chạy, và điện thoại có ở cùng mạng không?</string>
+    <string name="retry">Thử lại</string>
+    <string name="other_server">Kết nối máy khác</string>
+    <string name="no_player">Chưa có app nào trên điện thoại phát được. VLC thì phát được.</string>
+</resources>

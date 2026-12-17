@@ -5,3 +5,6 @@ dist/
 .env
 spike/shell/tauri/gen/
 desktop/gen/
+.gradle/
+.kotlin/
+local.properties

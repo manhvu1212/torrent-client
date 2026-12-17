@@ -192,6 +192,21 @@ progress { width: 100%; accent-color: var(--accent) }
 .mode-1, .hours button.mode-1 { background: var(--wait) }
 .mode-2, .hours button.mode-2 { background: var(--bad) }
 
+.icon-play { fill: currentColor }
+button.play { padding: 0 6px 0 0; color: var(--accent); vertical-align: -3px }
+dialog.player { width: min(1100px, calc(100vw - 32px)) }
+.player h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.player footer select { width: auto; max-width: 240px }
+.screen { position: relative; background: #000; color: #e3e9e7; display: grid; place-items: center; min-height: 220px; min-width: 0 }
+.screen video { width: 100%; max-height: calc(100vh - 170px); display: block }
+.screen.is-audio { min-height: 90px }
+.screen.is-audio video { height: 70px }
+.screen .center { height: auto }
+.screen .faint { color: #93a19e }
+.buffering { position: absolute; top: 12px; left: 12px; padding: 4px 10px; border-radius: 6px; background: #000a; pointer-events: none }
+.qr-box { display: flex; align-items: center; gap: 16px }
+.qr { width: 190px; flex: none; border-radius: 6px }
+
 @media (max-width: 700px) {
   .app { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); grid-template-areas: 'toolbar' 'nav' 'main' 'status' }
   nav { flex-direction: row; padding-bottom: 8px }
@@ -209,6 +224,8 @@ progress { width: 100%; accent-color: var(--accent) }
   .row > :nth-child(n + 5), .row > :nth-child(3) { display: none }
   .side { grid-template-columns: 1fr }
   nav h2 { display: none }
+  .player footer { flex-wrap: wrap }
+  .qr-box { flex-direction: column; align-items: start }
   .nav-rss { margin-top: 0 }
   .rss { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) }
   .rss aside { border-right: 0; border-bottom: 1px solid var(--line); max-height: 180px }

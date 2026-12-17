@@ -1,6 +1,9 @@
 #include "server.hpp"
 
 #include "openapi.hpp"
+#include "stream.hpp"
+
+#include <libtorrent/hasher.hpp>
 
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -16,9 +19,11 @@
 #include <deque>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -36,8 +41,16 @@ using response = http::response<http::string_body>;
 constexpr auto tuple_awaitable = asio::as_tuple(asio::use_awaitable);
 constexpr std::uint64_t max_body = 32 * 1024 * 1024;
 
-// Where a connection came in.
-enum class entrance { local, network, remote };
+// Where a connection came in. `programs` only leads to the API of qBittorrent.
+enum class entrance { local, network, remote, programs };
+
+// A further port that the settings can open and close, see open_door().
+struct door
+{
+	std::shared_ptr<tcp::acceptor> acceptor;
+	int port = 0;
+	std::string error;
+};
 
 struct context
 {
@@ -45,19 +58,17 @@ struct context
 	engine& core;
 	rss& feeds;
 	creator& maker;
+	qbittorrent& programs;
 	server_options options;
 
-	// The second port, see open_remote().
-	std::mutex remote_mutex;
-	std::shared_ptr<tcp::acceptor> remote;
-	int remote_port = 0;
-	std::string remote_error;
+	std::mutex doors_mutex;
+	door remote_door, programs_door;
 
-	context(asio::io_context& io_, engine& core_, rss& feeds_, creator& maker_, server_options options_)
-		: io(io_), core(core_), feeds(feeds_), maker(maker_), options(std::move(options_)) {}
+	context(asio::io_context& io_, engine& core_, rss& feeds_, creator& maker_, qbittorrent& programs_, server_options options_)
+		: io(io_), core(core_), feeds(feeds_), maker(maker_), programs(programs_), options(std::move(options_)) {}
 };
 
-void open_remote(std::shared_ptr<context> const& ctx);
+void open_doors(std::shared_ptr<context> const& ctx);
 json::object remote_status(context& ctx);
 
 bool same_secret(std::string_view a, std::string_view b)
@@ -66,6 +77,30 @@ bool same_secret(std::string_view a, std::string_view b)
 	unsigned diff = a.size() == b.size() ? 0 : 1;
 	for (std::size_t i = 0; i < a.size(); ++i) diff |= unsigned(a[i] ^ (b.empty() ? 0 : b[i % b.size()]));
 	return diff == 0;
+}
+
+// Players cannot send the token. They get an address with a key that opens this one file and nothing else.
+std::string stream_key(context const& ctx, std::int64_t id, int index)
+{
+	auto const digest = [](std::string const& s) {
+		lt::sha256_hash const h = lt::hasher256(s).final();
+		std::string hex;
+		for (auto const byte : h) hex += "0123456789abcdef"[byte >> 4], hex += "0123456789abcdef"[byte & 15];
+		return hex;
+	};
+	return digest(ctx.options.token + digest(ctx.options.token + "/stream/" + std::to_string(id) + "/" + std::to_string(index)));
+}
+
+std::string url_encode(std::string_view s)
+{
+	std::string out;
+	for (char const c : s)
+	{
+		auto const u = static_cast<unsigned char>(c);
+		if ((u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || c == '-' || c == '.' || c == '_') out += c;
+		else (out += '%') += {"0123456789ABCDEF"[u >> 4], "0123456789ABCDEF"[u & 15]};
+	}
+	return out;
 }
 
 bool has_token(context const& ctx, request const& r)
@@ -78,7 +113,7 @@ bool has_token(context const& ctx, request const& r)
 // A web page can point its own host name at 127.0.0.1 (DNS rebinding); its requests then carry that name.
 bool host_allowed(entrance const via, request const& r)
 {
-	if (via != entrance::local) return true;
+	if (via != entrance::local) return true; // `programs` wants a password or its cookie, which such a page does not have
 	std::string_view host = r[http::field::host];
 	if (auto const colon = host.rfind(':'); colon != host.npos && host.find(']', colon) == host.npos) host = host.substr(0, colon);
 	return host == "127.0.0.1" || host == "localhost" || host == "[::1]";
@@ -143,9 +178,10 @@ response route(std::shared_ptr<context> const& shared, request const& r, std::ve
 	{
 		if (!patch) return get ? ok(e.get_settings()) : not_allowed();
 		json::object const changed = e.patch_settings(body_of(r));
-		open_remote(shared);
+		open_doors(shared);
 		return ok(changed);
 	}
+	if (p.size() == 1 && p[0] == "interfaces") return get ? ok(e.interfaces()) : not_allowed();
 	if (p.size() == 1 && p[0] == "remote") return get ? ok(remote_status(ctx)) : not_allowed();
 	if (p.size() == 1 && p[0] == "notices")
 	{
@@ -215,6 +251,16 @@ response route(std::shared_ptr<context> const& shared, request const& r, std::ve
 			e.remove(id, query == "delete_files=true");
 			return empty();
 		}
+		if (p.size() == 5 && p[2] == "files" && p[4] == "play")
+		{
+			if (!post) return not_allowed();
+			std::int64_t const index = parse_id(p[3]);
+			auto const file = e.file(id, int(std::min<std::int64_t>(index, std::numeric_limits<int>::max())));
+			e.prepare_stream(id, int(index));
+			std::string const name = file.path.substr(file.path.find_last_of("/\\") + 1);
+			return ok(json::object{{"path", "/stream/" + stream_key(ctx, id, int(index)) + "/" + std::to_string(id) + "/" + std::to_string(index) + "/" + url_encode(name)},
+				{"name", name}, {"size", file.size}, {"type", media_type(name)}});
+		}
 		if (p.size() == 3)
 		{
 			if (p[2] == "files")
@@ -262,7 +308,7 @@ response static_file(context const& ctx, request const& r, std::string_view targ
 	res.set(http::field::content_type, type->second);
 	// File names in /assets/ contain a hash of the content.
 	res.set(http::field::cache_control, target.substr(0, 8) == "/assets/" ? "public, max-age=31536000, immutable" : "no-cache");
-	res.set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+	res.set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
 	res.set("X-Content-Type-Options", "nosniff");
 	res.set("Referrer-Policy", "no-referrer");
 	res.keep_alive(r.keep_alive());
@@ -291,6 +337,22 @@ response respond(std::shared_ptr<context> const& shared, request const& r, entra
 			res.prepare_payload();
 			return res;
 		}
+		constexpr std::string_view other_api = "/api/v2/";
+		if (target.substr(0, other_api.size()) == other_api && ctx.core.get_settings().at("qbt_enabled").as_bool())
+		{
+			auto const a = ctx.programs.handle({r.method() == http::verb::post, target.substr(other_api.size()), query, r[http::field::content_type],
+				r.body(), r[http::field::cookie], has_token(ctx, r)});
+			response res{http::int_to_status(unsigned(a.status)), r.version()};
+			res.set(http::field::content_type, a.type);
+			res.set(http::field::cache_control, "no-store");
+			res.set("X-Content-Type-Options", "nosniff");
+			if (!a.cookie.empty()) res.set(http::field::set_cookie, a.cookie);
+			res.keep_alive(r.keep_alive());
+			res.body() = a.body;
+			res.prepare_payload();
+			return res;
+		}
+		if (via == entrance::programs) return reply_error(r, 404, "not_found", "this port only serves the qBittorrent API");
 		auto parts = split(target);
 		if (parts.empty() || parts[0] != "api") return static_file(ctx, r, target);
 		if (parts.size() < 2 || parts[1] != "v1") return reply_error(r, 404, "not_found", "no such resource");
@@ -311,6 +373,28 @@ response respond(std::shared_ptr<context> const& shared, request const& r, entra
 		log("error", "request failed", {{"error", e.what()}});
 		return reply_error(r, 500, "internal", "internal error, see the log");
 	}
+}
+
+// GET /stream/<key>/<torrent>/<file>/<any name>
+asio::awaitable<bool> serve_stream(std::shared_ptr<context> ctx, beast::tcp_stream& stream, request const& req, entrance const via)
+{
+	std::optional<response> refusal;
+	try
+	{
+		std::string_view target = req.target();
+		auto const p = split(target.substr(0, target.find('?')));
+		if (!host_allowed(via, req)) throw api_error(403, "bad_host", "unexpected Host header");
+		if (p.size() != 5) throw api_error(404, "not_found", "no such resource");
+		std::int64_t const id = parse_id(p[2]), index = parse_id(p[3]);
+		if (index > std::numeric_limits<int>::max() || !same_secret(p[1], stream_key(*ctx, id, int(index))))
+			throw api_error(404, "not_found", "no such resource");
+		co_return co_await serve_file(ctx->core, stream, req, id, int(index));
+	}
+	catch (api_error const& e) { refusal = reply_error(req, e.status, e.code, e.what()); }
+	if (req.method() == http::verb::head) refusal->body().clear();
+	stream.expires_after(60s);
+	auto const [ec, n] = co_await http::async_write(stream, *refusal, tuple_awaitable);
+	co_return !ec && refusal->keep_alive();
 }
 
 // One WebSocket client. Everything runs on the strand of its connection.
@@ -424,10 +508,15 @@ asio::awaitable<void> serve(std::shared_ptr<context> ctx, tcp::socket socket, en
 		if (read_error) break;
 
 		request req = parser.release();
-		if (websocket::is_upgrade(req) && req.target() == "/api/v1/events")
+		if (via != entrance::programs && websocket::is_upgrade(req) && req.target() == "/api/v1/events")
 		{
 			co_await serve_events(ctx, std::move(stream), std::move(req), via);
 			co_return;
+		}
+		if (via != entrance::programs && req.target().substr(0, 8) == "/stream/")
+		{
+			if (!co_await serve_stream(ctx, stream, req, via)) break;
+			continue;
 		}
 		response const res = respond(ctx, req, via);
 		stream.expires_after(60s);
@@ -477,18 +566,14 @@ asio::awaitable<void> accept(std::shared_ptr<context> ctx, std::shared_ptr<tcp::
 	}
 }
 
-// Makes the second port match the settings.
-void open_remote(std::shared_ptr<context> const& ctx)
+// Makes a port match what the settings want; 0 = closed.
+void open_door(std::shared_ptr<context> const& ctx, door& d, int const wanted, asio::ip::address_v4 const& address, entrance const via)
 {
-	json::object const s = ctx->core.get_settings();
-	int const wanted = s.at("remote_enabled").as_bool() ? int(s.at("remote_port").as_int64()) : 0;
-	std::lock_guard const lock(ctx->remote_mutex);
-	if (wanted == ctx->remote_port && (ctx->remote || !wanted)) return;
-	if (ctx->remote) asio::post(ctx->remote->get_executor(), [old = ctx->remote] { boost::system::error_code ignored; old->close(ignored); });
-	ctx->remote.reset();
-	ctx->remote_port = wanted;
-	ctx->remote_error.clear();
+	if (wanted == d.port && (d.acceptor || !wanted)) return;
+	if (d.acceptor) asio::post(d.acceptor->get_executor(), [old = d.acceptor] { boost::system::error_code ignored; old->close(ignored); });
+	d = {nullptr, wanted, ""};
 	if (!wanted) return;
+	char const* const purpose = via == entrance::remote ? "other devices" : "programs that know qBittorrent";
 	try
 	{
 		auto const acceptor = std::make_shared<tcp::acceptor>(asio::make_strand(ctx->io));
@@ -496,34 +581,45 @@ void open_remote(std::shared_ptr<context> const& ctx)
 #ifndef _WIN32
 		acceptor->set_option(tcp::acceptor::reuse_address(true));
 #endif
-		acceptor->bind({tcp::v4(), static_cast<unsigned short>(wanted)});
+		acceptor->bind({address, static_cast<unsigned short>(wanted)});
 		acceptor->listen();
-		ctx->remote = acceptor;
-		asio::co_spawn(acceptor->get_executor(), accept(ctx, acceptor, entrance::remote), asio::detached);
-		log("info", "other devices can connect", {{"port", wanted}});
+		d.acceptor = acceptor;
+		asio::co_spawn(acceptor->get_executor(), accept(ctx, acceptor, via), asio::detached);
+		log("info", "further port open", {{"port", wanted}, {"for", purpose}});
 	}
 	catch (boost::system::system_error const& e)
 	{
-		ctx->remote_error = e.code().message();
-		log("warn", "cannot open the port for other devices", {{"port", wanted}, {"error", ctx->remote_error}});
+		d.error = e.code().message();
+		log("warn", "cannot open a further port", {{"port", wanted}, {"for", purpose}, {"error", d.error}});
 	}
+}
+
+void open_doors(std::shared_ptr<context> const& ctx)
+{
+	json::object const s = ctx->core.get_settings();
+	auto const port = [&](char const* enabled, char const* key) { return s.at(enabled).as_bool() ? int(s.at(key).as_int64()) : 0; };
+	std::lock_guard const lock(ctx->doors_mutex);
+	open_door(ctx, ctx->remote_door, port("remote_enabled", "remote_port"), asio::ip::address_v4::any(), entrance::remote);
+	open_door(ctx, ctx->programs_door, port("qbt_enabled", "qbt_port"), asio::ip::address_v4::loopback(), entrance::programs);
 }
 
 json::object remote_status(context& ctx)
 {
-	json::array addresses;
+	auto const problem = [](door const& d) { return d.error.empty() ? json::value(nullptr) : json::value(d.error); };
+	json::object o{{"addresses", json::array{}}};
+	int port = 0;
 	{
-		std::lock_guard const lock(ctx.remote_mutex);
-		json::object o{{"open", ctx.remote != nullptr}, {"error", ctx.remote_error.empty() ? json::value(nullptr) : json::value(ctx.remote_error)}};
-		if (!ctx.remote)
-		{
-			o["addresses"] = std::move(addresses);
-			return o;
-		}
+		std::lock_guard const lock(ctx.doors_mutex);
+		o["open"] = ctx.remote_door.acceptor != nullptr;
+		o["error"] = problem(ctx.remote_door);
+		o["qbt_open"] = ctx.programs_door.acceptor != nullptr;
+		o["qbt_error"] = problem(ctx.programs_door);
+		if (!ctx.remote_door.acceptor) return o;
+		port = ctx.remote_door.port;
 	}
+	json::array addresses;
 	boost::system::error_code ec;
 	tcp::resolver resolver(ctx.io);
-	int const port = ctx.remote_port;
 	std::set<std::string> seen;
 	for (auto const& r : resolver.resolve(tcp::v4(), asio::ip::host_name(ec), "", ec))
 	{
@@ -531,12 +627,13 @@ json::object remote_status(context& ctx)
 		if (is_private(a) && !a.is_loopback() && seen.insert(a.to_string()).second)
 			addresses.push_back(json::value("http://" + a.to_string() + ":" + std::to_string(port)));
 	}
-	return {{"open", true}, {"error", nullptr}, {"addresses", std::move(addresses)}};
+	o["addresses"] = std::move(addresses);
+	return o;
 }
 
 } // namespace
 
-tcp::endpoint start_server(asio::io_context& io, engine& e, rss& feeds, creator& maker, server_options options)
+tcp::endpoint start_server(asio::io_context& io, engine& e, rss& feeds, creator& maker, qbittorrent& programs, server_options options)
 {
 	auto const acceptor = std::make_shared<tcp::acceptor>(io);
 	acceptor->open(options.listen.protocol());
@@ -547,8 +644,8 @@ tcp::endpoint start_server(asio::io_context& io, engine& e, rss& feeds, creator&
 	acceptor->bind(options.listen);
 	acceptor->listen();
 	tcp::endpoint const bound = acceptor->local_endpoint();
-	auto const ctx = std::make_shared<context>(io, e, feeds, maker, std::move(options));
+	auto const ctx = std::make_shared<context>(io, e, feeds, maker, programs, std::move(options));
 	asio::co_spawn(io, accept(ctx, acceptor, bound.address().is_loopback() ? entrance::local : entrance::network), asio::detached);
-	open_remote(ctx);
+	open_doors(ctx);
 	return bound;
 }

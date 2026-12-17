@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name" translatable="false">Torrent Remote</string>
+    <string name="connect_title">Connect to your computer</string>
+    <string name="connect_help">In Torrent Client on the computer open Settings, Other devices, switch it on, and copy the link with the access token here. Or scan the QR code with the camera, open the page, and choose “Open in the app” in its settings. The phone must be in the same network.</string>
+    <string name="connect">Connect</string>
+    <string name="connect_to">Connect this app to %1$s?</string>
+    <string name="bad_link">This is not a link with an access token.</string>
+    <string name="no_link">There is no magnet link or address in this text.</string>
+    <string name="bad_file">This is not a torrent file.</string>
+    <string name="no_answer">The computer does not answer</string>
+    <string name="no_answer_help">%1$s: %2$s\n\nIs Torrent Client running, and is the phone in the same network?</string>
+    <string name="retry">Try again</string>
+    <string name="other_server">Connect to another computer</string>
+    <string name="no_player">No app on this phone plays this. VLC does.</string>
+</resources>

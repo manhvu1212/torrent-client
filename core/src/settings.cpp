@@ -28,15 +28,16 @@ std::map<std::string, int_range> const int_keys{
 	{"seed_time_limit", {0, int_max}}, // minutes, 0 = no limit
 	{"rss_interval", {0, 10080}}, // minutes, 0 = only by hand
 	{"remote_port", {1, 65535}},
+	{"qbt_port", {1, 65535}},
 };
 std::set<std::string> const bool_keys{"dht", "lsd", "pex", "utp", "port_forwarding", "proxy_peers", "alt_speed", "schedule_enabled", "remote_enabled",
-	"limit_local_peers"};
+	"limit_local_peers", "webtorrent", "qbt_enabled"};
 std::map<std::string, std::set<std::string>> const enum_keys{
 	{"encryption", {"preferred", "required", "disabled"}},
 	{"proxy_type", {"none", "socks5", "http"}},
 };
 std::set<std::string> const text_keys{"download_dir", "listen_address", "proxy_host", "proxy_username", "proxy_password", "schedule",
-	"watch_dir", "ip_filter_file"};
+	"watch_dir", "ip_filter_file", "network_interface", "webhook_url", "stun_server"};
 
 [[noreturn]] void invalid(std::string const& key, std::string const& why)
 { throw api_error(400, "invalid_setting", key + ": " + why); }
@@ -70,6 +71,12 @@ void check(std::string const& key, json::value const& v)
 		boost::system::error_code ec;
 		if (key == "listen_address" && !v.get_string().empty()) boost::asio::ip::make_address(std::string(v.get_string()), ec);
 		if (ec) invalid(key, "must be empty or an IP address");
+		if (key == "network_interface" && std::string_view(v.get_string()).find_first_of(",:") != std::string_view::npos)
+			invalid(key, "must be empty or the name of a network adapter");
+		if (key == "stun_server" && !v.get_string().empty() && std::string_view(v.get_string()).find(':') == std::string_view::npos)
+			invalid(key, "must be empty or look like host:port");
+		if (key == "webhook_url" && !v.get_string().empty() && !v.get_string().starts_with("http://") && !v.get_string().starts_with("https://"))
+			invalid(key, "must be empty or an http(s) address");
 	}
 	else invalid(key, "unknown setting");
 }
@@ -80,6 +87,7 @@ settings::settings(json::object const& saved, std::string const& default_downloa
 	: m_values{
 		{"download_dir", default_download_dir},
 		{"listen_address", ""},
+		{"network_interface", ""},
 		{"listen_port", 6881},
 		{"download_rate_limit", 0},
 		{"upload_rate_limit", 0},
@@ -91,6 +99,8 @@ settings::settings(json::object const& saved, std::string const& default_downloa
 		{"lsd", true},
 		{"pex", true},
 		{"utp", true},
+		{"webtorrent", true},
+		{"stun_server", "stun.l.google.com:19302"},
 		{"port_forwarding", true},
 		{"encryption", "preferred"},
 		{"proxy_type", "none"},
@@ -111,7 +121,10 @@ settings::settings(json::object const& saved, std::string const& default_downloa
 		{"ip_filter_file", ""},
 		{"rss_interval", 30},
 		{"remote_enabled", false},
-		{"remote_port", 7117}}
+		{"remote_port", 7117},
+		{"qbt_enabled", false},
+		{"qbt_port", 8080},
+		{"webhook_url", ""}}
 {
 	// A value that another version wrote must not stop the start.
 	for (auto const& kv : saved)
@@ -126,7 +139,12 @@ settings::settings(json::object const& saved, std::string const& default_downloa
 void settings::patch(json::object const& patch)
 {
 	for (auto const& kv : patch) check(std::string(kv.key()), kv.value());
-	for (auto const& kv : patch) m_values[kv.key()] = kv.value();
+	json::object next = m_values;
+	for (auto const& kv : patch) next[kv.key()] = kv.value();
+	// With a proxy libtorrent listens on all adapters, so the promise of network_interface could not be kept.
+	if (!next.at("network_interface").as_string().empty() && next.at("proxy_type").as_string() != "none")
+		invalid("network_interface", "cannot be used together with a proxy");
+	m_values = std::move(next);
 }
 
 json::object settings::public_values() const
@@ -144,7 +162,7 @@ int settings::mode(std::tm const& local) const
 	return now == 0 && flag("alt_speed") ? 1 : now;
 }
 
-lt::settings_pack settings::pack(bool const limited) const
+lt::settings_pack settings::pack(bool const limited, std::string const& device) const
 {
 	using sp = lt::settings_pack;
 	auto integer = [&](char const* k) { return int(m_values.at(k).as_int64()); };
@@ -167,9 +185,16 @@ lt::settings_pack settings::pack(bool const limited) const
 
 	std::string const port = std::to_string(integer("listen_port"));
 	std::string const address = text("listen_address");
-	if (address.empty()) p.set_str(sp::listen_interfaces, "0.0.0.0:" + port + ",[::]:" + port);
+	bool const bound = !text("network_interface").empty();
+	if (bound)
+	{
+		// libtorrent binds every socket to the device. A name that does not exist lets nothing through.
+		p.set_str(sp::listen_interfaces, device.empty() ? "" : device + ":" + port);
+		p.set_str(sp::outgoing_interfaces, device.empty() ? "no-adapter" : device);
+	}
+	else if (address.empty()) p.set_str(sp::listen_interfaces, "0.0.0.0:" + port + ",[::]:" + port);
 	else p.set_str(sp::listen_interfaces, (address.find(':') == address.npos ? address : "[" + address + "]") + ":" + port);
-	p.set_str(sp::outgoing_interfaces, address);
+	if (!bound) p.set_str(sp::outgoing_interfaces, address);
 	p.set_int(sp::download_rate_limit, integer(limited ? "alt_download_rate_limit" : "download_rate_limit"));
 	p.set_int(sp::upload_rate_limit, integer(limited ? "alt_upload_rate_limit" : "upload_rate_limit"));
 	p.set_int(sp::active_downloads, integer("active_downloads"));
@@ -180,7 +205,11 @@ lt::settings_pack settings::pack(bool const limited) const
 	p.set_bool(sp::enable_lsd, flag("lsd"));
 	p.set_bool(sp::enable_incoming_utp, flag("utp"));
 	p.set_bool(sp::enable_outgoing_utp, flag("utp"));
-	p.set_bool(sp::enable_upnp, flag("port_forwarding"));
+	// WebRTC picks its adapters itself and tells peers the addresses of all of them. Without offers libtorrent does not even
+	// contact such trackers.
+	p.set_int(sp::max_webtorrent_offers, flag("webtorrent") && !bound && address.empty() ? 10 : 0);
+	p.set_str(sp::webtorrent_stun_server, text("stun_server"));
+	p.set_bool(sp::enable_upnp, flag("port_forwarding") && !bound); // the router cannot forward into a VPN, and it joins a group on any adapter
 	p.set_bool(sp::enable_natpmp, flag("port_forwarding"));
 
 	std::string const enc = text("encryption");

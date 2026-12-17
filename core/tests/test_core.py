@@ -22,6 +22,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -41,6 +42,11 @@ def free_port() -> int:
             except OSError:
                 continue
             return s.getsockname()[1]
+
+
+def accepts(port) -> bool:
+    with socket.socket() as s:
+        return s.connect_ex(("127.0.0.1", port)) == 0
 
 
 def wait_for(what, predicate, timeout=30, step=0.05):
@@ -222,6 +228,283 @@ class SwarmTest(unittest.TestCase):
     def wait_state(self, core, tid, *states, timeout=60):
         return wait_for(f"state {states}", lambda: (t := core.ok("GET", f"/torrents/{tid}"))["state"] in states and t, timeout)
 
+    # ---- Watching while downloading ----
+
+    def stream(self, core, path, headers=None, method="GET"):
+        """Returns (status, headers, body)."""
+        link = http.client.HTTPConnection(core.url.removeprefix("http://"), timeout=60)
+        try:
+            link.request(method, path, headers=headers or {})
+            r = link.getresponse()
+            return r.status, r.headers, r.read()
+        finally:
+            link.close()
+
+    def test_stream_of_a_complete_torrent(self):
+        c = self.core()
+        tid = c.ok("POST", "/torrents", {"torrent": self.torrents["multi"]["torrent"], "save_path": str(self.src)})["id"]
+        self.wait_state(c, tid, "seeding")
+        c.ok("PATCH", f"/torrents/{tid}", {"paused": True})
+        for f in c.ok("GET", f"/torrents/{tid}/files"):
+            with self.subTest(file=f["path"]):
+                want = (self.src / f["path"]).read_bytes()
+                play = c.ok("POST", f"/torrents/{tid}/files/{f['index']}/play")
+                self.assertEqual((play["name"], play["size"]), (pathlib.PurePath(f["path"]).name, len(want)))
+                status, headers, body = self.stream(c, play["path"])
+                self.assertEqual((status, headers["Content-Length"], headers["Accept-Ranges"]), (200, str(len(want)), "bytes"))
+                self.assertTrue(body == want)
+                for ask, first, last in (("bytes=0-0", 0, 0), ("bytes=1000000-3000000", 1000000, 3000000), ("bytes=-7", len(want) - 7, len(want) - 1),
+                                         ("bytes=4000000-", 4000000, len(want) - 1), ("bytes=5-99999999999", 5, len(want) - 1)):
+                    status, headers, body = self.stream(c, play["path"], {"Range": ask})
+                    self.assertEqual((status, headers["Content-Range"]), (206, f"bytes {first}-{last}/{len(want)}"), ask)
+                    self.assertTrue(body == want[first:last + 1], ask)
+        for ignored in ("bytes=5-2", "bytes=a-b", "bytes=0-1,3-4", "items=0-1", "bytes=--5", "bytes=-"):
+            self.assertEqual(self.stream(c, play["path"], {"Range": ignored}, "HEAD")[0], 200, ignored)
+        status, headers, body = self.stream(c, play["path"], {"Range": f"bytes={len(want)}-"})
+        self.assertEqual((status, headers["Content-Range"], body), (416, f"bytes */{len(want)}", b""))
+        etag = self.stream(c, play["path"], method="HEAD")[1]["ETag"]
+        self.assertEqual(self.stream(c, play["path"], {"Range": "bytes=0-9", "If-Range": etag})[0], 206)
+        self.assertEqual(self.stream(c, play["path"], {"Range": "bytes=0-9", "If-Range": '"other"'}, "HEAD")[0], 200)
+        # The key opens only its own file, and no key opens anything else.
+        _, key, torrent, index, name = play["path"].strip("/").split("/")
+        for path in (f"/stream/{key}/{torrent}/0/x", f"/stream/{'0' * 64}/{torrent}/{index}/x", f"/stream/{key}/{torrent}/{index}",
+                     f"/stream/{key}/99/{index}/x", "/stream/", f"/stream/{key}/{torrent}/99999999999/x"):
+            self.assertEqual(self.stream(c, path)[0], 404, path)
+        self.assertEqual(self.stream(c, play["path"], {"Host": "evil.example"})[0], 403)
+        self.assertEqual(self.stream(c, play["path"], method="POST")[0], 405)
+        self.assertEqual(c.call("POST", f"/torrents/{tid}/files/99/play")[0], 404)
+
+    def test_stream_while_downloading(self):
+        self.seed("v1", up_kib=8 * 1024)  # 64 MB would take 8 s
+        c = self.core()
+        tid = c.ok("POST", "/torrents", {"torrent": self.torrents["v1"]["torrent"], "paused": True})["id"]
+        play = c.ok("POST", f"/torrents/{tid}/files/0/play")  # also starts it
+        want = (self.src / "single.bin").read_bytes()
+        wait_for("first piece", lambda: c.ok("GET", f"/torrents/{tid}")["progress"] > 0)
+        for first in (40 * MB + 12345, 10 * MB + 7):  # jump ahead, then back
+            begin = time.monotonic()
+            status, _, body = self.stream(c, play["path"], {"Range": f"bytes={first}-{first + 4 * MB}"})
+            taken = time.monotonic() - begin
+            self.assertEqual(status, 206)
+            self.assertTrue(body == want[first:first + 4 * MB + 1])
+            self.assertLess(taken, 4)
+        self.assertLess(c.ok("GET", f"/torrents/{tid}")["progress"], 0.9)
+        # A reader that leaves early, and one whose torrent is removed.
+        host = c.url.removeprefix("http://")
+        with socket.create_connection(host.split(":"), timeout=10) as s:
+            s.sendall(f"GET {play['path']} HTTP/1.1\r\nHost: {host}\r\nRange: bytes={60 * MB}-\r\n\r\n".encode())
+            self.assertIn(b" 206 ", s.recv(100))
+        self.assertTrue(self.stream(c, play["path"])[2] == want)
+        self.wait_state(c, tid, "seeding")
+        self.assertEqual(sha256(c.data / "downloads/single.bin"), sha256(self.src / "single.bin"))
+
+    def test_stream_ends_with_its_torrent(self):
+        c = self.core()  # nobody has the data
+        tid = c.ok("POST", "/torrents", {"torrent": self.torrents["v1"]["torrent"]})["id"]
+        path = c.ok("POST", f"/torrents/{tid}/files/0/play")["path"]
+        host = c.url.removeprefix("http://")
+        with socket.create_connection(host.split(":"), timeout=20) as s:
+            s.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
+            self.assertIn(b" 200 ", s.recv(4096))
+            c.ok("DELETE", f"/torrents/{tid}")
+            self.assertEqual(s.recv(4096), b"")
+        # A reader must not hold up the stop either.
+        tid = c.ok("POST", "/torrents", {"torrent": self.torrents["v1"]["torrent"]})["id"]
+        path = c.ok("POST", f"/torrents/{tid}/files/0/play")["path"]
+        with socket.create_connection(host.split(":"), timeout=20) as s:
+            s.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
+            self.assertIn(b" 200 ", s.recv(4096))
+            self.assertEqual(c.stop(), 0)
+
+    # ---- Other ways in and out ----
+
+    def webtorrent_pair(self, **settings):
+        """A seeder and a downloader that know each other only through a WebSocket tracker."""
+        port = free_port()
+        tracker = subprocess.Popen([sys.executable, str(HELPER.with_name("ws_tracker.py")), "127.0.0.1", str(port)])
+        self.addCleanup(lambda: (tracker.kill(), tracker.wait()))
+        wait_for("ws tracker", lambda: accepts(port))
+        common = {"listen_address": "", "pex": False, "stun_server": ""}
+        a = self.core("ws-a-" + self.id().split(".")[-1], common)
+        a.ok("POST", "/create", {"path": str(self.src / "multi"), "trackers": [f"ws://127.0.0.1:{port}/announce"], "seed": True})
+        made = wait_for("creation", lambda: (c := a.ok("GET", "/create"))["state"] == "done" and c)
+        time.sleep(1)
+        b = self.core("ws-b-" + self.id().split(".")[-1], {**common, **settings})
+        return b, b.ok("POST", "/torrents", {"torrent": made["torrent"]})["id"]
+
+    def test_webtorrent(self):
+        b, tid = self.webtorrent_pair()
+        self.wait_state(b, tid, "seeding")
+        for f in (self.src / "multi").rglob("*.bin"):
+            self.assertEqual(sha256(f), sha256(b.data / "downloads" / f.relative_to(self.src)))
+
+    def test_webtorrent_is_off_for_one_address(self):
+        # WebRTC would tell peers the addresses of all adapters.
+        b, tid = self.webtorrent_pair(listen_address="127.0.0.1")
+        time.sleep(5)
+        self.assertEqual((b.ok("GET", f"/torrents/{tid}")["done"], b.ok("GET", f"/torrents/{tid}/peers")), (0, []))
+
+    def test_webhook(self):
+        got, answers = [], [500, 200]
+
+        class Receiver(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                got.append((self.headers["Content-Type"], json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(answers[min(len(got), len(answers)) - 1])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        self.seed("v1")
+        c = self.core(settings={"webhook_url": f"http://127.0.0.1:{server.server_port}/x?key=secret"})
+        tid = c.ok("POST", "/torrents", {"torrent": self.torrents["v1"]["torrent"]})["id"]
+        wait_for("second attempt", lambda: len(got) == 2)
+        kind, message = got[1]
+        self.assertEqual((kind, message["event"], message["name"], message["torrent"]["id"], message["torrent"]["state"]),
+                         ("application/json", "finished", "single.bin", tid, "seeding"))
+        time.sleep(1.5)
+        self.assertEqual(len(got), 2)
+        c.stop()
+        self.assertNotIn("secret", (c.data / "core.log").read_text())
+
+    def test_network_interface(self):
+        c = self.core(settings={"network_interface": "no such adapter", "listen_address": ""})
+        self.assertEqual((c.ok("GET", "/status")["offline"], c.ok("GET", "/status")["listen_port"]), (True, 0))
+        self.assertEqual(c.call("POST", "/inspect", {"url": self.tracker_url + "/reset"})[1]["error"]["code"], "offline")
+        tid = c.ok("POST", "/torrents", {"torrent": self.torrents["v1"]["torrent"]})["id"]
+        self.assertEqual(c.ok("GET", f"/torrents/{tid}")["state"], "queued")
+        self.assertEqual(c.call("PATCH", "/settings", {"proxy_type": "socks5"})[0], 400)
+        up = [i for i in c.ok("GET", "/interfaces") if i["up"]]
+        if not up:
+            self.skipTest("no network adapter")
+        c.ok("PATCH", "/settings", {"network_interface": up[0]["name"]})
+        wait_for("listening", lambda: c.ok("GET", "/status")["listen_port"])
+        self.assertFalse(c.ok("GET", "/status")["offline"])
+        c.ok("PATCH", "/settings", {"network_interface": "gone"})
+        wait_for("offline", lambda: c.ok("GET", "/status")["offline"])
+        c.ok("PATCH", "/settings", {"network_interface": ""})
+        wait_for("online", lambda: not c.ok("GET", "/status")["offline"])
+        self.wait_state(c, tid, "downloading")
+
+    def test_seed_limit_of_one_torrent(self):
+        c = self.core(settings={"seed_time_limit": 0})
+        tid = c.ok("POST", "/torrents", {"torrent": self.torrents["multi"]["torrent"], "save_path": str(self.src)})["id"]
+        self.wait_state(c, tid, "seeding")
+        self.assertEqual(c.call("PATCH", f"/torrents/{tid}", {"seed_ratio_limit": -3})[0], 400)
+        c.ok("PATCH", f"/torrents/{tid}", {"seed_ratio_limit": -1, "seed_time_limit": 10})
+        c.stop()
+        with sqlite3.connect(c.data / "core.db") as db:  # as if it had seeded for long
+            resume = db.execute("SELECT resume FROM torrents").fetchone()[0]
+            at = resume.index(b"13:finished_timei") + 17
+            db.execute("UPDATE torrents SET resume = ?", (resume[:at] + b"700" + resume[resume.index(b"e", at):],))
+        db.close()
+        c.start()
+        t = self.wait_state(c, tid, "paused")
+        self.assertEqual((t["seed_ratio_limit"], t["seed_time_limit"]), (-1, 10))
+        self.assertGreaterEqual(t["seeding_time"], 700)
+        c.ok("PATCH", f"/torrents/{tid}", {"paused": False})
+        time.sleep(2.5)
+        self.assertEqual(c.ok("GET", f"/torrents/{tid}")["state"], "seeding")  # the user knows better
+
+    # ---- The API of qBittorrent ----
+
+    def qbt(self, port, path, form=None, cookie="", files=None, query=""):
+        """Returns (status, headers, text), like a program that uses qBittorrent would see it."""
+        headers, body = {"Cookie": cookie} if cookie else {}, None
+        if files is not None:
+            mark = "----x9"
+            body = b"".join(f'--{mark}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in (form or {}).items())
+            body += b"".join(f'--{mark}\r\nContent-Disposition: form-data; name="torrents"; filename="{n}"\r\nContent-Type: application/x-bittorrent\r\n\r\n'.encode()
+                             + data + b"\r\n" for n, data in files.items()) + f"--{mark}--\r\n".encode()
+            headers["Content-Type"] = f"multipart/form-data; boundary={mark}"
+        elif form is not None:
+            body = urllib.parse.urlencode(form).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        link = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        try:
+            link.request("GET" if body is None else "POST", f"/api/v2/{path}{query}", body, headers)
+            answer = link.getresponse()
+            return answer.status, answer.headers, answer.read().decode()
+        finally:
+            link.close()
+
+    def test_qbittorrent_api(self):
+        """The calls that Sonarr and Radarr make, in their order."""
+        port = free_port()
+        c = self.core(settings={"qbt_enabled": True, "qbt_port": port, "seed_ratio_limit": 150})
+        self.assertTrue(c.ok("GET", "/remote")["qbt_open"])
+        self.assertEqual(self.qbt(port, "app/webapiVersion")[0], 403)
+        status, headers, text = self.qbt(port, "auth/login", {"username": "admin", "password": "wrong"})
+        self.assertEqual((text, headers["Set-Cookie"]), ("Fails.", None))
+        status, headers, text = self.qbt(port, "auth/login", {"username": "admin", "password": c.token})
+        self.assertEqual((status, text), (200, "Ok."))
+        self.assertIn("HttpOnly", headers["Set-Cookie"])
+        sid = headers["Set-Cookie"].split(";")[0]
+        ask = lambda path, form=None, **k: self.qbt(port, path, form, sid, **k)
+        get = lambda path, query="": json.loads(ask(path, query=query)[2])
+        self.assertGreaterEqual(tuple(map(int, ask("app/webapiVersion")[2].split("."))), (2, 11, 0))
+        p = get("app/preferences")
+        self.assertEqual((p["save_path"], p["max_ratio_enabled"], p["max_ratio"], p["max_ratio_act"], p["queueing_enabled"], p["dht"]),
+                         (str(c.data / "downloads"), True, 1.5, 0, True, False))
+        self.assertEqual(get("torrents/categories"), {})
+        self.assertEqual(ask("torrents/createCategory", {"category": "tv-sonarr", "savePath": "tv"})[0], 200)
+        self.assertEqual(ask("torrents/createCategory", {"category": "tv-sonarr"})[0], 409)
+        self.assertEqual(get("torrents/categories")["tv-sonarr"], {"name": "tv-sonarr", "savePath": "tv"})
+
+        # A torrent file as multipart, with the share limits that Sonarr sends along.
+        raw = base64.b64decode(self.torrents["multi"]["torrent"])
+        form = {"category": "tv-sonarr", "stopped": "true", "ratioLimit": "2.5", "seedingTimeLimit": "-2", "sequentialDownload": "true"}
+        self.assertEqual(ask("torrents/add", form, files={'a "b".torrent': raw})[::2], (200, "Ok."))
+        self.assertEqual(ask("torrents/add", form, files={"x.torrent": raw})[0], 409)
+        self.assertEqual(ask("torrents/add", {}, files={"x.torrent": b"nonsense"})[::2], (200, "Fails."))
+        t, = wait_for("checked", lambda: (x := get("torrents/info", "?category=tv-sonarr")) and x[0]["state"] != "checkingDL" and x)
+        self.assertEqual((t["name"], t["state"], t["size"], t["progress"], t["ratio_limit"], t["seeding_time_limit"], t["eta"], t["seq_dl"]),
+                         ("multi", "stoppedDL", 20 * MB, 0, 2.5, -2, 8640000, True))
+        self.assertEqual((t["save_path"], t["content_path"]), (str(c.data / "downloads" / "tv"), str(c.data / "downloads" / "tv" / "multi")))
+        self.assertEqual(get("torrents/info", "?category=other"), [])
+        ih = t["hash"]
+        self.assertEqual(get("torrents/properties", f"?hash={ih.upper()}")["save_path"], t["save_path"])
+        self.assertEqual(ask("torrents/properties", query="?hash=" + "0" * 40)[0], 404)
+        self.assertEqual({f["name"] for f in get("torrents/files", f"?hash={ih}")}, {"multi/a.bin", "multi/b.bin", "multi/thư mục/tiếng Việt.bin"})
+
+        self.seed("multi")
+        for action in ("topPrio", "reannounce", "start"):
+            self.assertEqual(ask("torrents/" + action, {"hashes": ih})[0], 200, action)
+        wait_for("download", lambda: get("torrents/info", f"?hashes={ih}")[0]["progress"] == 1)
+        wait_for("seeding", lambda: get("torrents/info", "?filter=completed")[0]["state"] in ("uploading", "stalledUP"))
+        self.assertTrue((pathlib.Path(t["content_path"]) / "a.bin").exists())
+        self.assertEqual(ask("torrents/setCategory", {"hashes": ih, "category": "unknown"})[0], 409)
+        ask("torrents/createCategory", {"category": "đã xong"})
+        self.assertEqual(ask("torrents/setCategory", {"hashes": ih, "category": "đã xong"})[0], 200)
+        self.assertEqual(ask("torrents/setShareLimits", {"hashes": ih, "ratioLimit": "-1", "seedingTimeLimit": "60"})[0], 200)
+        t, = get("torrents/info")
+        self.assertEqual((t["category"], t["ratio_limit"], t["seeding_time_limit"]), ("đã xong", -1, 60))
+        self.assertEqual(get("sync/maindata")["torrents"][ih]["name"], "multi")
+        self.assertEqual(ask("torrents/pause", {"hashes": "all"})[0], 200)  # the name before version 2.11
+        wait_for("stop", lambda: get("torrents/info")[0]["state"] == "stoppedUP")
+
+        self.assertEqual(ask("torrents/add", {"urls": self.torrents["v2"]["magnet"] + "\n", "paused": "true"})[2], "Ok.")
+        v2, = [x for x in get("torrents/info") if x["hash"] != ih]
+        self.assertEqual((v2["hash"], v2["infohash_v1"]), (v2["infohash_v2"][:40], ""))
+        self.assertEqual(ask("torrents/delete", {"hashes": f"{ih}|{v2['hash']}", "deleteFiles": "true"})[0], 200)
+        self.assertEqual(get("torrents/info"), [])
+        wait_for("files gone", lambda: not (pathlib.Path(t["content_path"]) / "a.bin").exists())
+
+        # This port leads nowhere else, and the session ends with the logout or the setting.
+        link = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        link.request("GET", "/api/v1/status", headers={"Authorization": f"Bearer {c.token}"})
+        self.assertEqual(link.getresponse().status, 404)
+        link.close()
+        self.assertEqual(ask("torrents/nonsense", {})[0], 404)
+        self.assertEqual(ask("auth/logout", {})[0], 200)
+        self.assertEqual(ask("torrents/info")[0], 403)
+        c.ok("PATCH", "/settings", {"qbt_enabled": False})
+        wait_for("closed", lambda: not accepts(port))
+
     # ---- API behaviour without a swarm ----
 
     def test_auth_and_errors(self):
@@ -260,7 +543,7 @@ class SwarmTest(unittest.TestCase):
                 if path in ("/events", "/shutdown", "/openapi.json") or (path, method) in (("/torrents/{id}", "delete"), ("/feeds/{feed}", "delete")):
                     continue
                 with self.subTest(method=method, path=path):
-                    status = c.call(method.upper(), path.replace("{id}", str(tid)).replace("{feed}", str(feed)), {} if method in ("post", "patch", "put") else None)[0]
+                    status = c.call(method.upper(), path.replace("{id}", str(tid)).replace("{feed}", str(feed)).replace("{index}", "0"), {} if method in ("post", "patch", "put") else None)[0]
                     self.assertNotIn(status, (404, 500))
                     self.assertEqual(status != 405, method in item)
         torrent, schema = c.ok("GET", f"/torrents/{tid}"), doc["components"]["schemas"]
@@ -281,7 +564,7 @@ class SwarmTest(unittest.TestCase):
         self.assertNotIn("hunter2", json.dumps(s))
         for bad in ({"upload_rate_limit": -1}, {"upload_rate_limit": "1"}, {"dht": 1}, {"encryption": "maybe"},
                     {"listen_port": 70000}, {"download_dir": "relative"}, {"listen_address": "x"}, {"unknown": 1}, {"schedule": "012"}, {"schedule": "3" * 168},
-                    {"watch_dir": "relative"}, {"ip_filter_file": str(self.root / "no such file")}, {"seed_ratio_limit": -1}):
+                    {"watch_dir": "relative"}, {"ip_filter_file": str(self.root / "no such file")}, {"seed_ratio_limit": -1}, {"webhook_url": "ftp://x"}, {"stun_server": "x"}, {"network_interface": "a,b"}):
             with self.subTest(bad=bad):
                 self.assertEqual(c.call("PATCH", "/settings", {"active_seeds": 77, **bad})[0], 400)
         self.assertNotEqual(c.ok("GET", "/settings")["active_seeds"], 77)  # all or nothing
@@ -465,7 +748,7 @@ class SwarmTest(unittest.TestCase):
         c.stop()
         db = sqlite3.connect(c.data / "core.db")  # turn it back into what 0.1.0 wrote
         db.executescript("DROP TABLE feed_items; DROP TABLE feeds; DROP TABLE rule_episodes; ALTER TABLE torrents DROP COLUMN label;"
-                         "ALTER TABLE torrents DROP COLUMN exempt; PRAGMA user_version=1;")
+                         "ALTER TABLE torrents DROP COLUMN exempt; ALTER TABLE torrents DROP COLUMN ratio_limit; ALTER TABLE torrents DROP COLUMN time_limit; PRAGMA user_version=1;")
         db.close()
         c.start()
         t = c.ok("GET", f"/torrents/{tid}")
@@ -665,7 +948,7 @@ class SwarmTest(unittest.TestCase):
 
     def test_remote_port(self):
         c = self.core()
-        self.assertEqual(c.ok("GET", "/remote"), {"open": False, "error": None, "addresses": []})
+        self.assertEqual(c.ok("GET", "/remote"), {"open": False, "error": None, "addresses": [], "qbt_open": False, "qbt_error": None})
         with socket.socket() as busy:
             busy.bind(("0.0.0.0", 0))
             busy.listen()
