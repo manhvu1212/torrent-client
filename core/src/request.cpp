@@ -3,6 +3,28 @@
 #include <algorithm>
 #include <filesystem>
 
+std::string valid_utf8(std::string_view const in)
+{
+	std::string out;
+	out.reserve(in.size());
+	for (std::size_t i = 0; i < in.size();)
+	{
+		auto const byte = [&](std::size_t k) { return i + k < in.size() ? static_cast<unsigned char>(in[i + k]) : 0u; };
+		unsigned const a = byte(0), b = byte(1);
+		// The second byte is restricted where a shorter form, a surrogate or a value above U+10FFFF would be possible.
+		std::size_t length = a < 0x80 ? 1 : a >= 0xc2 && a <= 0xdf ? 2 : a >= 0xe0 && a <= 0xef ? 3 : a >= 0xf0 && a <= 0xf4 ? 4 : 0;
+		if (length > 1 && (b < (a == 0xe0 ? 0xa0u : a == 0xf0 ? 0x90u : 0x80u) || b > (a == 0xed ? 0x9fu : a == 0xf4 ? 0x8fu : 0xbfu))) length = 0;
+		for (std::size_t k = 2; k < length; ++k)
+			if (byte(k) < 0x80 || byte(k) > 0xbf) { length = 0; break; }
+		if (length) out.append(in.substr(i, length));
+		else out += "\xef\xbf\xbd";
+		i += length ? length : 1;
+	}
+	return out;
+}
+
+std::string to_text(json::value const& v) { return valid_utf8(json::serialize(v)); }
+
 std::string decode_base64(std::string_view in)
 {
 	std::string out;

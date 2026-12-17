@@ -81,7 +81,7 @@ store::store(std::filesystem::path const& file)
 			s.step();
 			version = s.integer(0);
 		}
-		if (version > 3) throw std::runtime_error("the database was written by a newer version");
+		if (version > 4) throw std::runtime_error("the database was written by a newer version");
 		if (version < 2)
 		{
 			exec("ALTER TABLE torrents ADD COLUMN label TEXT NOT NULL DEFAULT ''");
@@ -97,7 +97,11 @@ store::store(std::filesystem::path const& file)
 		{
 			exec("ALTER TABLE torrents ADD COLUMN ratio_limit INTEGER NOT NULL DEFAULT -2");
 			exec("ALTER TABLE torrents ADD COLUMN time_limit INTEGER NOT NULL DEFAULT -2");
-			exec("PRAGMA user_version=3");
+		}
+		if (version < 4)
+		{
+			exec("CREATE TABLE watched_files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, changed INTEGER NOT NULL)");
+			exec("PRAGMA user_version=4");
 		}
 		exec("COMMIT");
 	}
@@ -253,6 +257,27 @@ void store::remove_torrent(std::int64_t id)
 {
 	std::lock_guard const lock(m_mutex);
 	statement(m_db, "DELETE FROM torrents WHERE id = ?").bind(id).step();
+}
+
+std::vector<store::file_row> store::watched_files()
+{
+	std::lock_guard const lock(m_mutex);
+	statement s(m_db, "SELECT path, size, changed FROM watched_files");
+	std::vector<file_row> rows;
+	while (s.step()) rows.push_back({s.string(0), s.integer(1), s.integer(2)});
+	return rows;
+}
+
+void store::set_watched_file(file_row const& f)
+{
+	std::lock_guard const lock(m_mutex);
+	statement(m_db, "INSERT OR REPLACE INTO watched_files (path, size, changed) VALUES (?, ?, ?)").bind(f.path).bind(f.size).bind(f.changed).step();
+}
+
+void store::forget_watched_file(std::string const& path)
+{
+	std::lock_guard const lock(m_mutex);
+	statement(m_db, "DELETE FROM watched_files WHERE path = ?").bind(path).step();
 }
 
 std::optional<std::vector<char>> store::get(std::string const& key)

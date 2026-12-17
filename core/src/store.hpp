@@ -30,6 +30,11 @@ public:
 		std::int64_t checked_at;
 		std::string error;
 	};
+	struct file_row
+	{
+		std::string path;
+		std::int64_t size, changed;
+	};
 	// 0 = new, below 0 = that many failed attempts
 	static constexpr int item_added = 1;
 	struct item_row
@@ -68,6 +73,11 @@ public:
 	void set_item_state(std::int64_t id, int state, std::string const& error);
 	bool has_episode(std::string const& rule, std::string const& episode);
 	void add_episode(std::string const& rule, std::string const& episode);
+
+	// The files of watched folders that have been dealt with.
+	std::vector<file_row> watched_files();
+	void set_watched_file(file_row const& f);
+	void forget_watched_file(std::string const& path);
 
 	std::optional<std::vector<char>> get(std::string const& key);
 	void set(std::string const& key, std::vector<char> const& value);

@@ -12,6 +12,7 @@
 #include "server.hpp"
 #include "session_end.hpp"
 #include "store.hpp"
+#include "watcher.hpp"
 #include "webhook.hpp"
 
 #include <boost/asio/post.hpp>
@@ -132,6 +133,7 @@ int main(int argc, char** argv)
 
 		qbittorrent programs(core, db, token);
 		auto hook = std::make_unique<webhook>(core);
+		auto folders = std::make_unique<watcher>(db, core);
 
 		asio::io_context io;
 		auto guard = asio::make_work_guard(io);
@@ -163,9 +165,10 @@ int main(int argc, char** argv)
 
 		{
 			std::vector<std::jthread> threads;
-			for (int i = 0; i < 4; ++i) threads.emplace_back([&] { io.run(); });
+			for (int i = 0; i < 4; ++i) threads.emplace_back([&] { io.run(); core.cancel_fetches(); }); // another one may be in a fetch
 		}
 		log("info", "stopping");
+		folders.reset();
 		hook.reset();
 		maker.reset();
 		feeds.reset();

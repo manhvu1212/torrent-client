@@ -22,7 +22,7 @@ void log(std::string_view level, std::string_view message, json::object fields)
 
 	json::object line{{"ts", stamp}, {"level", level}, {"msg", message}};
 	for (auto& f : fields) line[f.key()] = std::move(f.value());
-	std::string const text = json::serialize(line) + "\n";
+	std::string const text = to_text(line) + "\n";
 
 	static std::mutex mutex;
 	std::lock_guard const lock(mutex);

@@ -1,8 +1,9 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { AddDialog } from './AddDialog'
-import { api, fileToSource, linksIn, setToken, type Source, type Torrent, type TorrentFile } from './api'
+import { api, droppedTorrents, linksIn, setToken, type Source, type Torrent, type TorrentFile } from './api'
 import { CreateDialog } from './CreateDialog'
 import { Details } from './Details'
+import { folderTree, isInside } from './folders'
 import { rate, t, type Key } from './i18n'
 import { copy, Dialog, Icon, LabelInput } from './parts'
 import { mainFile, Player } from './Player'
@@ -62,6 +63,8 @@ function Main() {
   const { torrents, status, connection } = useLive()
   const [filter, setFilter] = useState<Key>('all')
   const [label, setLabel] = useState<string | null>(null) // instead of the filter
+  const [folder, setFolder] = useState<string | null>(null) // key of a folder, instead of the filter
+  const [closedFolders, setClosedFolders] = useState<ReadonlySet<string>>(new Set())
   const [rss, setRss] = useState(false) // the feeds instead of the list
   const [creating, setCreating] = useState(false)
   const [labelling, setLabelling] = useState(false)
@@ -84,10 +87,16 @@ function Main() {
     for (const x of all) if (x.label) n.set(x.label, (n.get(x.label) ?? 0) + 1)
     return [...n].sort(([a], [b]) => a.localeCompare(b))
   }, [all])
+  // Rates change every second, places do not.
+  const places = all.map(x => x.save_path).sort().join('\n')
+  const folders = useMemo(() => folderTree(all, closedFolders), [places, closedFolders])
+  const show = (next: { filter?: Key; label?: string; folder?: string }) => {
+    setRss(false); setFilter(next.filter ?? 'all'); setLabel(next.label ?? null); setFolder(next.folder ?? null); setSelected(new Set())
+  }
   const list = useMemo(() => {
-    const test = label !== null ? (x: Torrent) => x.label === label : filters.find(f => f.key === filter)!.test
+    const test = folder !== null ? (x: Torrent) => isInside(x.save_path, folder) : label !== null ? (x: Torrent) => x.label === label : filters.find(f => f.key === filter)!.test
     return sortTorrents(all.filter(x => test(x) && (!query || x.name.toLowerCase().includes(query))), sort)
-  }, [all, filter, label, query, sort])
+  }, [all, filter, label, folder, query, sort])
   const selection = useMemo(() => new Set([...selected].filter(id => torrents.has(id))), [selected, torrents])
   const chosen = useMemo(() => [...selection].map(id => torrents.get(id)!), [selection, torrents])
   const first = chosen.length === 1 ? chosen[0]! : null
@@ -128,7 +137,7 @@ function Main() {
       setDragging(false)
       const text = e.dataTransfer.getData('text')
       if (text.startsWith('magnet:')) return open([{ magnet: text }])
-      open(await Promise.all([...e.dataTransfer.files].filter(f => f.name.toLowerCase().endsWith('.torrent')).map(fileToSource)))
+      await act(async () => open(await droppedTorrents(e.dataTransfer)))
     },
   }
 
@@ -167,15 +176,27 @@ function Main() {
 
       <nav aria-label={t('status')}>
         {filters.map(f => (
-          <button key={f.key} aria-current={!rss && label === null && filter === f.key} onClick={() => { setRss(false); setLabel(null); setFilter(f.key); setSelected(new Set()) }}>
+          <button key={f.key} aria-current={!rss && label === null && folder === null && filter === f.key} onClick={() => show({ filter: f.key })}>
             <span>{t(f.key)}</span><span className="count">{counts[f.key] || ''}</span>
           </button>
         ))}
         {labels.length > 0 && <h2>{t('labels')}</h2>}
         {labels.map(([name, n]) => (
-          <button key={name} aria-current={!rss && label === name} onClick={() => { setRss(false); setLabel(name); setSelected(new Set()) }}>
+          <button key={name} aria-current={!rss && label === name} onClick={() => show({ label: name })}>
             <span className="nav-label"><Icon name="tag" />{name}</span><span className="count">{n}</span>
           </button>
+        ))}
+        {folders.length > 1 && <h2>{t('folders')}</h2>}
+        {folders.length > 1 && folders.map(f => (
+          <div key={f.key} className="nav-folder" style={{ paddingLeft: Math.min(f.depth, 5) * 12 }}>
+            <button className="toggle" disabled={!f.hasChildren} aria-expanded={f.hasChildren ? !closedFolders.has(f.key) : undefined} aria-label={f.name}
+              onClick={() => setClosedFolders(s => { const next = new Set(s); if (!next.delete(f.key)) next.add(f.key); return next })}>
+              {f.hasChildren && <Icon name="chevron" />}
+            </button>
+            <button title={f.path} aria-current={!rss && folder === f.key} onClick={() => show({ folder: f.key })}>
+              <span className="nav-label"><Icon name="folder" />{f.name}</span><span className="count">{f.count}</span>
+            </button>
+          </div>
         ))}
         <button className="nav-rss" aria-current={rss} onClick={() => { setRss(true); setSelected(new Set()) }}>
           <span className="nav-label"><Icon name="rss" />RSS</span>

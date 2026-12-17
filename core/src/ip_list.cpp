@@ -78,6 +78,11 @@ ip_list read_ip_list(std::string const& file)
 {
 	std::ifstream in(file);
 	if (!in) throw api_error(400, "invalid_setting", "ip_filter_file: cannot read this file");
+	return parse_ip_list(in);
+}
+
+ip_list parse_ip_list(std::istream& in)
+{
 	ip_list list;
 	std::string line;
 	while (std::getline(in, line))

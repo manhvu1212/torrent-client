@@ -2,6 +2,9 @@
 #include "engine.hpp"
 
 #include <libtorrent/create_torrent.hpp>
+#include <libtorrent/disk_interface.hpp>
+#include <libtorrent/session.hpp>
+#include <libtorrent/settings_pack.hpp>
 
 #include <filesystem>
 #include <vector>
@@ -68,10 +71,22 @@ json::object creator::start(json::object const& r)
 			if (!comment.empty()) t.set_comment(comment.c_str());
 			t.set_creator((std::string("torrent-client/") + app_version).c_str());
 			t.set_priv(is_private);
-			lt::set_piece_hashes(t, path.parent_path().string(), [this](lt::piece_index_t const p) {
+			lt::disk_interface* disk = nullptr;
+			auto const make_disk = [&](lt::io_context& io, lt::settings_interface const& settings, lt::counters& counters) {
+				auto made = lt::default_disk_io_constructor(io, settings, counters);
+				disk = made.get();
+				return made;
+			};
+			lt::error_code failure;
+			lt::set_piece_hashes(t, path.parent_path().string(), lt::settings_pack{}, make_disk, [&](lt::piece_index_t const p) {
 				m_done = static_cast<int>(p) + 1;
-				if (m_cancel) throw std::runtime_error("cancelled"); // the only way to leave this function early
-			});
+				if (!m_cancel) return;
+				// An exception is the only way to leave this function early. It destroys what the hashing threads are working
+				// with before it ends them, so they have to be ended first.
+				disk->abort(true);
+				throw std::runtime_error("cancelled");
+			}, failure);
+			if (failure) throw lt::system_error(failure);
 			auto const buf = t.generate_buf();
 			std::string const torrent = encode_base64({buf.begin(), buf.end()});
 			if (seed) m_seed(torrent, path.parent_path().string());

@@ -25,7 +25,7 @@ string(REGEX REPLACE "(..)" "0x\\1," openapi "${openapi}")
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/openapi.hpp "#pragma once\ninline constexpr unsigned char openapi_json[] = {${openapi}};\n")
 
 add_executable(torrent-core src/main.cpp src/server.cpp src/engine.cpp src/settings.cpp src/store.cpp src/log.cpp src/session_end.cpp
-  src/creator.cpp src/fetch.cpp src/ip_list.cpp src/net.cpp src/qbittorrent.cpp src/request.cpp src/rss.cpp src/stream.cpp src/webhook.cpp)
+  src/creator.cpp src/fetch.cpp src/ip_list.cpp src/net.cpp src/qbittorrent.cpp src/request.cpp src/rss.cpp src/stream.cpp src/watcher.cpp src/webhook.cpp)
 target_include_directories(torrent-core PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(torrent-core PRIVATE LibtorrentRasterbar::torrent-rasterbar Boost::json Threads::Threads CURL::libcurl pugixml::pugixml)
 if(unofficial-sqlite3_FOUND)

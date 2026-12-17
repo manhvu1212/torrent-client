@@ -1475,10 +1475,6 @@
             "minimum": 0,
             "description": "Minutes; 0 = no limit"
           },
-          "watch_dir": {
-            "type": "string",
-            "description": "Torrent files that appear here are added and renamed to *.added; empty = off"
-          },
           "ip_filter_file": {
             "type": "string",
             "description": "Block list: addresses, ranges, CIDR, eMule or PeerGuardian format. Sending it again reads the file again."
@@ -1521,6 +1517,44 @@
           "webhook_url": {
             "type": "string",
             "description": "http(s) address that gets a POST with {event: \"finished\" | \"error\", name, torrent} ; empty = none"
+          },
+          "watch_folders": {
+            "type": "array",
+            "maxItems": 100,
+            "description": "Folders whose torrent files are added by themselves, also those that appear later. The files stay as they are. Files that are in a folder when it is put on this list are added too.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Absolute"
+                },
+                "save_path": {
+                  "type": "string",
+                  "description": "Where to download to; empty = download_dir"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "subfolders": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "keep_folders": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "A torrent file in path/a/b is downloaded to save_path/a/b"
+                },
+                "paused": {
+                  "type": "boolean",
+                  "default": false
+                }
+              }
+            }
           }
         }
       },

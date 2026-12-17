@@ -8,6 +8,7 @@
 
 mod core;
 mod player;
+mod torrents;
 
 use serde_json::json;
 use std::{
@@ -265,6 +266,40 @@ fn choose_player(app: &AppHandle) {
     });
 }
 
+/// Sends all torrent files of a folder that the user chooses to the page, in parts.
+fn pick_torrents(app: &AppHandle) {
+    let mut dialog = app.dialog().file();
+    if let Some(w) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&w);
+    }
+    let app = app.clone();
+    dialog.pick_folder(move |chosen| {
+        std::thread::spawn(move || {
+            // The last part names the folder, or is empty when the user has cancelled.
+            let send = |part: &[serde_json::Value], folder: Option<&str>| {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.eval(format!("window.shell.torrents({}, {})", json!(part), json!(folder)));
+                }
+            };
+            let (mut part, mut size) = (Vec::new(), 0);
+            let chosen = chosen.and_then(|f| f.into_path().ok());
+            if let Some(folder) = &chosen {
+                for file in torrents::below(folder) {
+                    let Ok(bytes) = std::fs::read(&file.path) else { continue };
+                    size += bytes.len();
+                    part.push(json!({ "torrent": base64(&bytes), "name": file.name, "folder": file.folder }));
+                    if size > 2_000_000 {
+                        send(&part, None);
+                        part.clear();
+                        size = 0;
+                    }
+                }
+            }
+            send(&part, Some(&chosen.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+        });
+    });
+}
+
 /// A request of the page: tcshell:<command>?<argument>
 fn serve_page(app: &AppHandle, request: &Url) {
     let argument = percent_decode(request.query().unwrap_or_default());
@@ -272,6 +307,7 @@ fn serve_page(app: &AppHandle, request: &Url) {
         "reveal" => reveal(Path::new(&argument)),
         "play" => play(app, &argument),
         "choose-player" => choose_player(app),
+        "pick-torrents" => pick_torrents(app),
         "autostart" => {
             let autolaunch = app.autolaunch();
             if let Err(e) = if argument == "on" { autolaunch.enable() } else { autolaunch.disable() } {

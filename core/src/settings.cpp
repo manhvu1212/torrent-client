@@ -37,10 +37,37 @@ std::map<std::string, std::set<std::string>> const enum_keys{
 	{"proxy_type", {"none", "socks5", "http"}},
 };
 std::set<std::string> const text_keys{"download_dir", "listen_address", "proxy_host", "proxy_username", "proxy_password", "schedule",
-	"watch_dir", "ip_filter_file", "network_interface", "webhook_url", "stun_server"};
+	"ip_filter_file", "network_interface", "webhook_url", "stun_server"};
 
 [[noreturn]] void invalid(std::string const& key, std::string const& why)
 { throw api_error(400, "invalid_setting", key + ": " + why); }
+
+// The list with all fields filled in: {path, save_path, label, subfolders, keep_folders, paused}
+json::array watch_folders(json::value const& v)
+{
+	char const* const key = "watch_folders";
+	if (!v.is_array() || v.get_array().size() > 100) invalid(key, "must be an array of at most 100 folders");
+	json::array list;
+	std::set<std::string> seen;
+	for (auto const& item : v.get_array())
+	{
+		if (!item.is_object()) invalid(key, "every entry must be an object");
+		json::object folder{{"path", ""}, {"save_path", ""}, {"label", ""}, {"subfolders", true}, {"keep_folders", false}, {"paused", false}};
+		for (auto const& kv : item.get_object())
+		{
+			auto* const field = folder.if_contains(kv.key());
+			if (!field) invalid(key, "unknown field " + std::string(kv.key()));
+			if (field->is_bool() ? !kv.value().is_bool() : !kv.value().is_string()) invalid(key, std::string(kv.key()) + " has the wrong type");
+			*field = kv.value();
+		}
+		std::string const path(folder.at("path").as_string()), target(folder.at("save_path").as_string());
+		if (!std::filesystem::path(path).is_absolute()) invalid(key, "path must be absolute");
+		if (!target.empty() && !std::filesystem::path(target).is_absolute()) invalid(key, "save_path must be empty or absolute");
+		if (!seen.insert(path).second) invalid(key, "a folder can only be in the list once");
+		list.push_back(std::move(folder));
+	}
+	return list;
+}
 
 void check(std::string const& key, json::value const& v)
 {
@@ -62,7 +89,7 @@ void check(std::string const& key, json::value const& v)
 		if (!v.is_string()) invalid(key, "must be a string");
 		if (key == "download_dir" && !std::filesystem::path(std::string(v.get_string())).is_absolute())
 			invalid(key, "must be an absolute path");
-		if ((key == "watch_dir" || key == "ip_filter_file") && !v.get_string().empty()
+		if (key == "ip_filter_file" && !v.get_string().empty()
 			&& !std::filesystem::path(std::string(v.get_string())).is_absolute())
 			invalid(key, "must be empty or an absolute path");
 		if (key == "schedule" && (v.get_string().size() != 7 * 24
@@ -78,6 +105,7 @@ void check(std::string const& key, json::value const& v)
 		if (key == "webhook_url" && !v.get_string().empty() && !v.get_string().starts_with("http://") && !v.get_string().starts_with("https://"))
 			invalid(key, "must be empty or an http(s) address");
 	}
+	else if (key == "watch_folders") watch_folders(v);
 	else invalid(key, "unknown setting");
 }
 
@@ -117,7 +145,7 @@ settings::settings(json::object const& saved, std::string const& default_downloa
 		{"schedule", std::string(7 * 24, '0')},
 		{"seed_ratio_limit", 0},
 		{"seed_time_limit", 0},
-		{"watch_dir", ""},
+		{"watch_folders", json::array{}},
 		{"ip_filter_file", ""},
 		{"rss_interval", 30},
 		{"remote_enabled", false},
@@ -130,7 +158,12 @@ settings::settings(json::object const& saved, std::string const& default_downloa
 	for (auto const& kv : saved)
 	{
 		json::object one;
-		one[kv.key()] = kv.value();
+		if (kv.key() == "watch_dir") // until version 0.3: one folder, without those below it
+		{
+			if (!kv.value().is_string() || kv.value().get_string().empty()) continue;
+			one["watch_folders"] = json::array{json::object{{"path", kv.value()}, {"subfolders", false}}};
+		}
+		else one[kv.key()] = kv.value();
 		try { patch(one); }
 		catch (api_error const& e) { log("warn", "ignoring a saved setting", {{"error", e.what()}}); }
 	}
@@ -140,7 +173,7 @@ void settings::patch(json::object const& patch)
 {
 	for (auto const& kv : patch) check(std::string(kv.key()), kv.value());
 	json::object next = m_values;
-	for (auto const& kv : patch) next[kv.key()] = kv.value();
+	for (auto const& kv : patch) next[kv.key()] = kv.key() == "watch_folders" ? json::value(watch_folders(kv.value())) : kv.value();
 	// With a proxy libtorrent listens on all adapters, so the promise of network_interface could not be kept.
 	if (!next.at("network_interface").as_string().empty() && next.at("proxy_type").as_string() != "none")
 		invalid("network_interface", "cannot be used together with a proxy");

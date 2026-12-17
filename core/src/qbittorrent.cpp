@@ -57,7 +57,7 @@ void read_urlencoded(std::string_view s, form& out)
 	for (auto const pair : parts(s, '&'))
 	{
 		auto const eq = pair.find('=');
-		out.emplace(unescape(pair.substr(0, eq)), eq == pair.npos ? "" : unescape(pair.substr(eq + 1)));
+		out.emplace(unescape(pair.substr(0, eq)), eq == pair.npos ? "" : valid_utf8(unescape(pair.substr(eq + 1))));
 	}
 }
 
@@ -87,7 +87,8 @@ void read_multipart(std::string_view body, std::string const& boundary, form& ou
 		auto const data = body.find("\r\n\r\n", at), end = body.find("\r\n" + mark, at + 2);
 		if (data == body.npos || end == body.npos || data > end) return;
 		std::string const name = parameter(body.substr(at, data - at), "name");
-		if (!name.empty()) out.emplace(name, data + 4 <= end ? std::string(body.substr(data + 4, end - data - 4)) : "");
+		std::string_view const content = data + 4 <= end ? body.substr(data + 4, end - data - 4) : std::string_view{};
+		if (!name.empty()) out.emplace(name, name == "torrents" ? std::string(content) : valid_utf8(content)); // those are binary
 		at = end + 2;
 	}
 }
@@ -215,8 +216,8 @@ bool matches(std::string const& filter, json::object const& o)
 	return true;
 }
 
-answer as_json(json::value const& v) { return {200, json::serialize(v), "application/json", {}}; }
-answer plain(std::string body, int status = 200) { return {status, std::move(body), "text/plain; charset=utf-8", {}}; }
+answer as_json(json::value const& v) { return {200, to_text(v), "application/json", {}}; }
+answer plain(std::string const& body, int status = 200) { return {status, valid_utf8(body), "text/plain; charset=utf-8", {}}; }
 
 json::object transfer(json::object const& status)
 {

@@ -21,6 +21,11 @@ std::size_t receive(char* data, std::size_t, std::size_t n, void* user)
 	return n;
 }
 
+int progress(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
+{
+	return static_cast<std::atomic<bool> const*>(user)->load() ? 1 : 0; // called at least once per second; 1 ends the transfer
+}
+
 bool starts_with(std::string s, std::string_view prefix)
 {
 	s.resize(std::min(s.size(), prefix.size()));
@@ -62,6 +67,12 @@ handle prepare(std::string const& url, fetch_options const& options, std::string
 	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, receive);
 	curl_easy_setopt(c, CURLOPT_WRITEDATA, &body);
+	if (options.cancelled)
+	{
+		curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, progress);
+		curl_easy_setopt(c, CURLOPT_XFERINFODATA, const_cast<std::atomic<bool>*>(options.cancelled));
+		curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+	}
 	// Always set: without it curl would take a proxy from the environment.
 	curl_easy_setopt(c, CURLOPT_PROXY, options.proxy.c_str());
 	if (!options.proxy_username.empty())

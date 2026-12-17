@@ -39,7 +39,7 @@ void webhook::run()
 			{
 				try
 				{
-					post_json(url, json::serialize(message), m_core.fetch_via());
+					post_json(url, to_text(message), m_core.fetch_via());
 					break;
 				}
 				catch (std::exception const& e)

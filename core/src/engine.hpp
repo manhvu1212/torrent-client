@@ -86,6 +86,8 @@ public:
 	json::object notices(std::int64_t after);
 	std::int64_t rss_interval();
 	fetch_options fetch_via();
+	// Ends everything that uses fetch_via(), so that a server that does not answer cannot delay the end of this process.
+	void cancel_fetches() { m_fetches_cancelled = true; }
 	json::array interfaces();
 	json::object get_settings();
 	json::object patch_settings(json::object const& request);
@@ -123,7 +125,6 @@ private:
 	lt::settings_pack pack();
 	void apply_seed_limits();
 	std::int64_t seeding_time(entry const& e) const; // seconds
-	void scan_watch_dir();
 	void notice(char const* kind, std::int64_t id, std::string name);
 	lt::add_torrent_params parse_source(json::object const& request);
 	void request_resume(lt::torrent_handle const& h);
@@ -161,10 +162,9 @@ private:
 	int m_outstanding_resume = 0, m_outstanding_flush = 0;
 	std::int64_t m_last_recv = 0, m_last_sent = 0;
 	lt::time_point m_last_stats{};
-	std::chrono::steady_clock::time_point m_next_tick{}, m_next_save{}, m_next_scan{};
-	std::map<std::string, int> m_bad_files; // in the watched folder, with the number of attempts
+	std::chrono::steady_clock::time_point m_next_tick{}, m_next_save{};
 
-	std::atomic<bool> m_stop{false};
+	std::atomic<bool> m_stop{false}, m_fetches_cancelled{false};
 	bool m_stopped = false;
 	std::thread m_thread;
 };

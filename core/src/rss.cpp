@@ -58,9 +58,10 @@ std::int64_t parse_date(char const* s)
 	int offset_hours = 0, offset_minutes = 0;
 	char sign = 'Z';
 	// Atom dates, for example 2026-12-16T09:30:00Z or ...+07:00
-	if (std::sscanf(s, "%4d-%2d-%2dT%2d:%2d:%2d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec) == 6)
+	int length = 0;
+	if (std::sscanf(s, "%4d-%2d-%2dT%2d:%2d:%2d%n", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec, &length) == 6)
 	{
-		char const* zone = s + 19;
+		char const* zone = s + length;
 		while (*zone == '.' || (*zone >= '0' && *zone <= '9')) ++zone;
 		if (std::sscanf(zone, "%c%2d:%2d", &sign, &offset_hours, &offset_minutes) != 3) offset_hours = offset_minutes = 0;
 		char http[64];

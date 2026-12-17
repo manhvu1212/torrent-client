@@ -42,7 +42,8 @@ const en = {
   createTitle: 'Create a torrent', createPath: 'File or folder', browseFile: 'File…', trackersPerLine: 'Trackers, one per line', kind: 'Format', pieceSize: 'Piece size',
   automatic: 'automatic', comment: 'Comment', private: 'Private: peers only from the trackers', seedNow: 'Add it to the list and share it at once',
   createHint: 'You can close this window, it goes on.', created: 'The torrent is ready.', createAnother: 'Create another', saveTorrent: 'Save the .torrent file',
-  sRss: 'RSS', sRemote: 'Other devices', watch_dir: 'Add torrent files from this folder (empty = off)',
+  sRss: 'RSS', sRemote: 'Other devices', watch_folders: 'Folders whose torrent files are added by themselves', watchPath: 'Folder with torrent files', alsoSubfolders: 'Also its subfolders', done: 'Done', stopWatching: 'No longer watch',
+  addWatchFolder: 'Add a folder…', watchHelp: 'Looked through every few seconds. The torrent files stay as they are. Files that are there already are added too.', watchLater: 'Also add files by themselves that appear in {folder} later',
   alt_download_rate_limit: 'Alternative download limit (KB/s)', alt_upload_rate_limit: 'Alternative upload limit (KB/s)', limit_local_peers: 'Limits also count in the local network',
   schedule_enabled: 'Change the speed by the hour', schedule: 'Schedule', seed_ratio_limit: 'Stop sharing at this ratio (%, 0 = never)', seed_time_limit: 'Stop sharing after (minutes, 0 = never)',
   rss_interval: 'Read feeds every (minutes, 0 = only by hand)', ip_filter_file: 'Block the addresses in this file (empty = off)',
@@ -59,6 +60,8 @@ const en = {
   sPrograms: 'Other programs', qbt_enabled: 'Offer the qBittorrent interface for Sonarr, Radarr and others', qbt_port: 'Port for these programs', webhook_url: 'Report finished downloads to this address (webhook, empty = off)',
   qbtHelp: 'In the other program choose qBittorrent, host 127.0.0.1, port {port}, any user name, and the access token as password.', copyPassword: 'Copy password',
   qrCode: 'QR code', qrHelp: 'Scan it with the camera of the phone. The code contains the access token, so do not show it to others.', openInApp: 'Open in the app', otherServer: 'Connect this app to another computer',
+  folders: 'Folders', chooseFolder: 'Choose a folder with torrent files', noTorrentsInFolder: 'There are no .torrent files in this folder.', keepFolders: 'Keep the subfolders', andMore: 'and {n} more',
+  adding: 'Adding {n} of {total}',
   crashTitle: 'This page has run into an error', crashText: 'Downloads go on. Loading the page again usually helps.', reload: 'Load again',
 }
 type Key = keyof typeof en
@@ -107,7 +110,8 @@ const vi: Record<Key, string> = {
   createTitle: 'Tạo torrent', createPath: 'File hoặc thư mục', browseFile: 'File…', trackersPerLine: 'Tracker, mỗi dòng một địa chỉ', kind: 'Định dạng', pieceSize: 'Cỡ piece',
   automatic: 'tự động', comment: 'Ghi chú', private: 'Riêng tư: chỉ lấy peer từ tracker', seedNow: 'Thêm vào danh sách và chia sẻ ngay',
   createHint: 'Có thể đóng cửa sổ này, việc tạo vẫn chạy tiếp.', created: 'Torrent đã sẵn sàng.', createAnother: 'Tạo cái khác', saveTorrent: 'Lưu file .torrent',
-  sRss: 'RSS', sRemote: 'Thiết bị khác', watch_dir: 'Tự thêm file torrent trong thư mục này (trống = tắt)',
+  sRss: 'RSS', sRemote: 'Thiết bị khác', watch_folders: 'Thư mục tự thêm file torrent', watchPath: 'Thư mục chứa file torrent', alsoSubfolders: 'Gồm cả thư mục con', done: 'Xong', stopWatching: 'Ngừng theo dõi',
+  addWatchFolder: 'Thêm thư mục…', watchHelp: 'Vài giây xem lại một lần. File torrent được giữ nguyên. File đã có sẵn cũng được thêm.', watchLater: 'Tự thêm cả file copy vào {folder} về sau',
   alt_download_rate_limit: 'Giới hạn tải phụ (KB/s)', alt_upload_rate_limit: 'Giới hạn gửi phụ (KB/s)', limit_local_peers: 'Áp giới hạn cả trong mạng nội bộ',
   schedule_enabled: 'Đổi tốc độ theo giờ', schedule: 'Lịch', seed_ratio_limit: 'Ngừng chia sẻ khi đạt tỉ lệ (%, 0 = không bao giờ)', seed_time_limit: 'Ngừng chia sẻ sau (phút, 0 = không bao giờ)',
   rss_interval: 'Đọc feed mỗi (phút, 0 = chỉ đọc tay)', ip_filter_file: 'Chặn các địa chỉ trong file này (trống = tắt)',
@@ -124,6 +128,8 @@ const vi: Record<Key, string> = {
   sPrograms: 'Phần mềm khác', qbt_enabled: 'Mở giao diện kiểu qBittorrent cho Sonarr, Radarr…', qbt_port: 'Cổng cho các phần mềm này', webhook_url: 'Báo khi tải xong tới địa chỉ này (webhook, trống = tắt)',
   qbtHelp: 'Trong phần mềm kia chọn qBittorrent, máy chủ 127.0.0.1, cổng {port}, tên đăng nhập tuỳ ý, mật khẩu là mã truy cập.', copyPassword: 'Sao chép mật khẩu',
   qrCode: 'Mã QR', qrHelp: 'Quét bằng camera của điện thoại. Mã này chứa mã truy cập, nên đừng cho người khác thấy.', openInApp: 'Mở trong app', otherServer: 'Kết nối app này với máy khác',
+  folders: 'Thư mục', chooseFolder: 'Chọn thư mục chứa file torrent', noTorrentsInFolder: 'Thư mục này không có file .torrent nào.', keepFolders: 'Giữ cấu trúc thư mục con', andMore: 'và {n} mục nữa',
+  adding: 'Đang thêm {n} / {total}',
   crashTitle: 'Giao diện gặp lỗi', crashText: 'Việc tải vẫn chạy bình thường. Tải lại trang thường là đủ.', reload: 'Tải lại trang',
 }
 

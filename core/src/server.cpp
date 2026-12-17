@@ -125,7 +125,7 @@ response reply(request const& r, http::status status, json::value const& body)
 	res.set(http::field::content_type, "application/json");
 	res.set(http::field::cache_control, "no-store");
 	res.keep_alive(r.keep_alive());
-	if (status != http::status::no_content) res.body() = json::serialize(body);
+	if (status != http::status::no_content) res.body() = to_text(body);
 	res.prepare_payload();
 	return res;
 }
@@ -294,7 +294,7 @@ response static_file(context const& ctx, request const& r, std::string_view targ
 	if (ctx.options.web_root.empty()) return missing();
 	if (r.method() != http::verb::get) return reply_error(r, 405, "method_not_allowed", "this resource does not support this method");
 	// The build only produces simple names. Anything else, above all "..", ":" and "\\", is refused.
-	if (target.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./") != target.npos
+	if (target.empty() || target[0] != '/' || target.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./") != target.npos
 		|| target.find("..") != target.npos || target.find("//") != target.npos) // "//x" would become the absolute path "/x"
 		return missing();
 	bool const index = target == "/";

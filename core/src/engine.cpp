@@ -32,7 +32,7 @@ lt::client_data_t to_userdata(std::int64_t id) { return lt::client_data_t(reinte
 std::int64_t to_id(lt::client_data_t const& d) { return static_cast<std::int64_t>(reinterpret_cast<std::intptr_t>(d.get<id_tag>())); }
 
 template <typename T>
-std::string to_text(T const& v) { std::ostringstream s; s << v; return s.str(); }
+std::string printed(T const& v) { std::ostringstream s; s << v; return s.str(); }
 
 std::tm local_time()
 {
@@ -511,46 +511,6 @@ void engine::apply_seed_limits()
 	}
 }
 
-void engine::scan_watch_dir()
-{
-	namespace fs = std::filesystem;
-	std::string dir;
-	{
-		std::lock_guard const lock(m_settings_mutex);
-		dir = m_settings.text("watch_dir");
-	}
-	if (dir.empty()) return;
-	std::error_code ec;
-	std::vector<fs::path> found;
-	for (auto i = fs::directory_iterator(dir, ec); !ec && i != fs::directory_iterator(); i.increment(ec))
-		if (auto const x = i->path().extension(); (x == ".torrent" || x == ".TORRENT") && i->is_regular_file(ec)) found.push_back(i->path());
-	for (auto const& file : found)
-	{
-		std::string suffix = ".added";
-		try
-		{
-			std::ifstream in(file, std::ios::binary);
-			std::string const body(std::istreambuf_iterator<char>(in), {});
-			add({{"torrent", encode_base64(body)}});
-		}
-		catch (api_error const& e)
-		{
-			if (e.code != "duplicate")
-			{
-				// It may still be copied.
-				if (++m_bad_files[file.string()] < 3) continue;
-				log("warn", "cannot add a file of the watched folder", {{"file", file.string()}, {"error", e.what()}});
-				suffix = ".invalid";
-			}
-		}
-		m_bad_files.erase(file.string());
-		fs::path target = file;
-		target += suffix;
-		fs::rename(file, target, ec);
-		if (ec) log("warn", "cannot rename a file of the watched folder", {{"file", file.string()}, {"error", ec.message()}});
-	}
-}
-
 void engine::tick()
 {
 	publish();
@@ -558,11 +518,6 @@ void engine::tick()
 	apply_schedule();
 	apply_watching();
 	apply_seed_limits();
-	if (clk::now() >= m_next_scan)
-	{
-		m_next_scan = clk::now() + 5s;
-		scan_watch_dir();
-	}
 	m_session->post_torrent_updates();
 	m_session->post_session_stats();
 	if (clk::now() < m_next_save) return;
@@ -596,7 +551,7 @@ void engine::publish()
 		for (auto const id : m_changed)
 			if (auto const i = m_torrents.find(id); i != m_torrents.end()) changed.push_back(to_json(id, i->second));
 		for (auto const id : m_removed) removed.push_back(id);
-		std::string const message = json::serialize(json::object{{"type", "update"}, {"status", status_locked()},
+		std::string const message = to_text(json::object{{"type", "update"}, {"status", status_locked()},
 			{"changed", std::move(changed)}, {"removed", std::move(removed)}});
 		for (auto const& [token, l] : m_listeners) l(message);
 	}
@@ -610,7 +565,7 @@ int engine::subscribe(listener l)
 	std::lock_guard const lock(m_mutex);
 	json::array torrents;
 	for (auto const& [id, e] : m_torrents) torrents.push_back(to_json(id, e));
-	l(json::serialize(json::object{{"type", "snapshot"}, {"status", status_locked()}, {"torrents", std::move(torrents)}}));
+	l(to_text(json::object{{"type", "snapshot"}, {"status", status_locked()}, {"torrents", std::move(torrents)}}));
 	m_listeners.emplace(++m_next_listener, std::move(l));
 	return m_next_listener;
 }
@@ -636,11 +591,11 @@ json::object engine::to_json(std::int64_t id, entry const& e) const
 	json::value const none = nullptr;
 	json::object o;
 	o["id"] = id;
-	o["name"] = s.name;
+	o["name"] = valid_utf8(s.name);
 	o["state"] = state_name(s, m_mode == 2 || m_offline, e.on_disk);
 	o["error"] = s.errc ? json::value(s.errc.message()) : none;
-	o["info_hash_v1"] = s.info_hashes.has_v1() ? json::value(to_text(s.info_hashes.v1)) : none;
-	o["info_hash_v2"] = s.info_hashes.has_v2() ? json::value(to_text(s.info_hashes.v2)) : none;
+	o["info_hash_v1"] = s.info_hashes.has_v1() ? json::value(printed(s.info_hashes.v1)) : none;
+	o["info_hash_v2"] = s.info_hashes.has_v2() ? json::value(printed(s.info_hashes.v2)) : none;
 	o["save_path"] = s.save_path;
 	o["label"] = e.label;
 	o["has_metadata"] = s.has_metadata;
@@ -978,7 +933,7 @@ engine::file_place engine::file(std::int64_t id, int index)
 	auto const& fs = ti->layout();
 	lt::file_index_t const i(index);
 	if (index < 0 || index >= fs.num_files() || fs.pad_file_at(i)) throw api_error(404, "not_found", "no such file");
-	return {fs.file_path(i), '"' + to_text(ti->info_hashes().get_best()) + "-" + std::to_string(index) + '"', fs.file_size(i),
+	return {fs.file_path(i), '"' + printed(ti->info_hashes().get_best()) + "-" + std::to_string(index) + '"', fs.file_size(i),
 		fs.file_offset(i), fs.piece_length()};
 }
 
@@ -1118,7 +1073,7 @@ json::array engine::peers(std::int64_t id)
 	for (auto const& p : peers)
 	{
 		json::object o;
-		o["address"] = to_text(p.remote_endpoint());
+		o["address"] = printed(p.remote_endpoint());
 		o["client"] = p.client;
 		o["progress"] = p.progress_ppm / 1e6;
 		o["download_rate"] = p.payload_down_speed;
@@ -1168,6 +1123,7 @@ fetch_options engine::fetch_via()
 {
 	std::lock_guard const lock(m_settings_mutex);
 	fetch_options o;
+	o.cancelled = &m_fetches_cancelled;
 	if (std::string const name = m_settings.text("network_interface"); !name.empty())
 	{
 		auto const n = find_interface(name);
@@ -1199,6 +1155,19 @@ json::object engine::patch_settings(json::object const& r)
 	bool const had_pex = m_settings.pex();
 	settings next = m_settings;
 	next.patch(r);
+	if (r.contains("watch_folders"))
+	{
+		// A folder that was there once may be on a drive that is gone now, so only new ones are checked.
+		auto const& before = m_settings.values().at("watch_folders").as_array();
+		for (auto const& f : next.values().at("watch_folders").as_array())
+		{
+			auto const& path = f.at("path");
+			std::error_code ec;
+			if (std::none_of(before.begin(), before.end(), [&](json::value const& o) { return o.at("path") == path; })
+				&& !std::filesystem::is_directory(std::string(path.as_string()), ec))
+				throw api_error(400, "invalid_setting", "watch_folders: there is no folder " + std::string(path.as_string()));
+		}
+	}
 	if (r.contains("ip_filter_file"))
 	{
 		// Also reads the same file again. Throws before anything has changed when it is unusable.

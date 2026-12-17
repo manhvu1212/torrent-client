@@ -14,19 +14,29 @@ export let shellInfo: ShellInfo | null = null
 
 declare global {
   interface Window {
-    shell: { open(sources: Source[]): void; folder(path: string | null): void; info(info: ShellInfo): void }
+    shell: { open(sources: Source[]): void; folder(path: string | null): void; info(info: ShellInfo): void; torrents(some: Source[], folder: string | null): void }
   }
 }
 
 let openHandler: ((sources: Source[]) => void) | null = null
 let waiting: Source[] = []
 let infoHandler: (() => void) | null = null
+let torrentsHandler: ((chosen: { folder: string; sources: Source[] }) => void) | null = null
+let torrents: Source[] = []
 let folderHandler: ((path: string | null) => void) | null = null
 
 window.shell = {
   // Can arrive before the page is ready.
   open: sources => { if (openHandler) openHandler(sources); else waiting.push(...sources) },
   folder: path => { folderHandler?.(path); folderHandler = null },
+  // Comes in parts, because the files can be large. The last one names the folder; empty = cancelled.
+  torrents: (some, folder) => {
+    torrents.push(...some)
+    if (folder === null) return
+    if (folder) torrentsHandler?.({ folder, sources: torrents })
+    torrentsHandler = null
+    torrents = []
+  },
   info: info => { shellInfo = info; infoHandler?.(); infoHandler = null },
 }
 
@@ -45,6 +55,9 @@ const pick = (command: string, current: string) =>
   new Promise<string | null>(resolve => { folderHandler = resolve; ask(command, current) })
 export const pickFolder = (current: string) => pick('pick-folder', current)
 export const pickFile = (current: string) => pick('pick-file', current)
+
+/** Lets the user choose a folder and reads all torrent files in it and below. Never ends when it is cancelled. */
+export const pickTorrentFolder = () => new Promise<{ folder: string; sources: Source[] }>(resolve => { torrentsHandler = resolve; torrents = []; ask('pick-torrents', '') })
 
 /** Opens an address of this server in VLC or another media player. */
 export const playOutside = (url: string) => ask('play', url)

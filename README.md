@@ -11,6 +11,7 @@ shows it in a window and looks after the core. The CLI and the bench from P0 com
 | `desktop/` | Desktop application for Windows: Tauri shell, tray icon, installer; `test/e2e.mjs` drives the real application |
 | `android/` | Remote control for Android: shows the page of the core and adds what a browser on a phone cannot do |
 | `core/tests/` | Integration tests on a local swarm; need `torrent-core`, `tc` and Python 3 |
+| `core/fuzz/`, `docker/fuzz.Dockerfile` | Fuzz targets with sanitizers; how to run them is in the Dockerfile. `bench/fuzz_sandbox.py` runs the Windows builds in Windows Sandbox |
 | `docker/core.Dockerfile` | Headless image, and the tests on Linux (`--target test`) |
 | `spike/` | `tc`: creates, seeds and downloads v1 / v2 / hybrid torrents and magnets, prints timings as JSON |
 | `docker/` | `libtorrent.Dockerfile` (static libtorrent 2.1.3), `spike.Dockerfile` (`tc` + bench helper) |

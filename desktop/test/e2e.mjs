@@ -1,7 +1,7 @@
 // Drives the built application: node test/e2e.mjs <folder with torrent-client.exe> <tc.exe>
 // Opens real windows. Uses a temporary data directory and only 127.0.0.1. Windows only.
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { Agent, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -112,9 +112,40 @@ try {
   assert.equal(readFileSync(heard, 'utf8').trim().split(/\s+/).length, 1)
   step('the media player is started with addresses of this core only')
 
+  // A whole folder, through the real dialog of Windows.
+  const store = join(root, 'kho torrent'), target = join(root, 'out')
+  for (const [n, sub] of [['one', '.'], ['two', 'Phim'], ['three', 'Phim/Hài']]) {
+    mkdirSync(join(store, sub), { recursive: true })
+    writeFileSync(join(root, n), n)
+    execFileSync(tc, ['make', 'v1', join(root, n), join(store, sub, n + '.torrent'), 'http://127.0.0.1:9/announce'])
+  }
+  await w.js(`document.querySelector('.toolbar .primary').click()`)
+  await until('dialog', () => w.js(`document.querySelectorAll('dialog .links button').length === 2`))
+  await w.js(`document.querySelectorAll('dialog .links button')[1].click()`)
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(import.meta.dirname, 'pick-folder.ps1'), String(app.pid), store], { encoding: 'utf8' })
+  await until('three torrents', () => w.js(`document.querySelectorAll('dialog .sources li').length === 3`), 10000)
+  const type = value => w.js(`(() => { const i = [...document.querySelectorAll('dialog .with-button input')].find(i => /[\\\\/]/.test(i.value))
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(value)}); i.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+  await type(target)
+  await w.js(`[...document.querySelectorAll('dialog label.check input')].slice(0, 2).forEach(i => i.click())`) // keep the subfolders, watch from now on
+  await until('add', () => w.js(`!document.querySelector('dialog footer .primary').disabled && (document.querySelector('dialog footer .primary').click(), true)`))
+  await until('places', async () => JSON.stringify((await call('GET', '/torrents')).filter(x => ['one', 'two', 'three'].includes(x.name)).map(x => x.save_path).sort())
+    === JSON.stringify([target, join(target, 'Phim'), join(target, 'Phim', 'Hài')]))
+  await until('folders', () => w.js(`[...document.querySelectorAll('.nav-folder')].map(f => f.textContent).join().includes('out3,Phim2,Hài1')`))
+  step('all torrents of a folder are added below one folder, and the list is divided by folder')
+  // A file that is copied into it later.
+  writeFileSync(join(root, 'four'), 'four')
+  execFileSync(tc, ['make', 'v1', join(root, 'four'), join(root, 'four.torrent'), 'http://127.0.0.1:9/announce'])
+  mkdirSync(join(store, 'Nhạc'))
+  copyFileSync(join(root, 'four.torrent'), join(store, 'Nhạc', 'four.torrent'))
+  t = Date.now()
+  await until('the later file', () => w.js(`[...document.querySelectorAll('.nav-folder')].map(f => f.textContent).join().includes('out4,Nhạc1,Phim2,Hài1')`))
+  assert.equal((await call('GET', '/torrents')).find(x => x.name === 'four').save_path, join(target, 'Nhạc'))
+  step(`a torrent file that is copied into the folder later is added by itself, after ${Date.now() - t} ms`)
+
   await Promise.all(Array.from({ length: 10000 }, (_, i) =>
     call('POST', '/torrents', { magnet: `magnet:?xt=urn:btih:${(i + 1).toString(16).padStart(40, '0')}&dn=Torrent ${i}`, paused: true })))
-  await until('10 001 rows', () => w.js(`document.querySelector('.rows').getAttribute('aria-rowcount') === '10002'`), 30000)
+  await until('10 005 rows', () => w.js(`document.querySelector('.rows').getAttribute('aria-rowcount') === '10006'`), 30000)
   const scroll = await w.js(`(async () => {
     const v = document.querySelector('.rows'), frame = () => new Promise(requestAnimationFrame), gaps = []
     let last = await frame()
@@ -122,14 +153,14 @@ try {
     gaps.sort((a, b) => a - b)
     return { visible: document.visibilityState, p50: gaps[150], p95: gaps[285], max: gaps[299] }
   })()`)
-  step(`scrolling 10 001 torrents: ${JSON.stringify(scroll)}`)
+  step(`scrolling 10 005 torrents: ${JSON.stringify(scroll)}`)
 
   const before = corePid()
   process.kill(before)
   await until('core restarted', () => { const now = corePid(); return now && now !== before }, 30000)
   w.close()
   w = await page()
-  await until('page is back', () => w.js(`document.querySelector('.rows')?.getAttribute('aria-rowcount') === '10002'`), 30000)
+  await until('page is back', () => w.js(`document.querySelector('.rows')?.getAttribute('aria-rowcount') === '10006'`), 30000)
   step('a killed core is started again and the window shows the list again')
 
   const memory = () => ps(`$all = Get-CimInstance Win32_Process; $ids = @(${app.pid}); do { $n = $ids.Count; $ids += @($all | Where-Object { $_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids } | ForEach-Object ProcessId) } while ($ids.Count -gt $n); ` +
@@ -139,13 +170,13 @@ try {
   await until('window closed', async () => { try { return (await pages()).length === 0 } catch { return true } })
   await sleep(3000)
   assert.equal(app.code, undefined)
-  assert.equal((await call('GET', '/status')).torrents, 10001)
+  assert.equal((await call('GET', '/status')).torrents, 10005)
   step('memory with the window closed, core still running: ' + memory())
 
   t = Date.now()
   start('torrent-client.exe', [])
   w = await page()
-  await until('reopened', () => w.js(`document.querySelector('.rows')?.getAttribute('aria-rowcount') === '10002'`))
+  await until('reopened', () => w.js(`document.querySelector('.rows')?.getAttribute('aria-rowcount') === '10006'`))
   step(`window opened again after ${Date.now() - t} ms`)
 
   // What Windows sends when the user shuts the computer down.

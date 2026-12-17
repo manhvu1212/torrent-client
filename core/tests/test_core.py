@@ -371,6 +371,24 @@ class SwarmTest(unittest.TestCase):
         c.stop()
         self.assertNotIn("secret", (c.data / "core.log").read_text())
 
+    def test_a_silent_server_does_not_delay_the_stop(self):
+        silent = socket.create_server(("127.0.0.1", 0))  # accepts and never answers
+        self.addCleanup(silent.close)
+        url = f"http://127.0.0.1:{silent.getsockname()[1]}/"
+        c = self.core()
+        c.ok("POST", "/feeds", {"url": url})
+        host = c.url.removeprefix("http://")
+        with socket.create_connection(host.split(":")) as s:  # somebody adds a torrent by its address at the same time
+            body = json.dumps({"url": url})
+            s.sendall(f"POST /api/v1/inspect HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {c.token}\r\nContent-Length: {len(body)}\r\n\r\n{body}".encode())
+            time.sleep(1)
+            begin = time.monotonic()
+            c.ok("POST", "/shutdown")
+            c.proc.wait(90)
+            c.log.close()
+        self.assertEqual(c.proc.returncode, 0)
+        self.assertLess(time.monotonic() - begin, 5)
+
     def test_network_interface(self):
         c = self.core(settings={"network_interface": "no such adapter", "listen_address": ""})
         self.assertEqual((c.ok("GET", "/status")["offline"], c.ok("GET", "/status")["listen_port"]), (True, 0))
@@ -409,6 +427,29 @@ class SwarmTest(unittest.TestCase):
         c.ok("PATCH", f"/torrents/{tid}", {"paused": False})
         time.sleep(2.5)
         self.assertEqual(c.ok("GET", f"/torrents/{tid}")["state"], "seeding")  # the user knows better
+
+    def test_names_that_are_not_text(self):
+        """One link with such a name must not make the whole list unreadable, now or after a restart."""
+        port = free_port()
+        c = self.core(settings={"qbt_enabled": True, "qbt_port": port})
+        name = "a%FF%C0%AFb%ED%A0%80%E2%82"  # a lone byte, a form that is too long, half a surrogate pair, a cut off sign
+        good = "T%C3%AAn%20%F0%9F%8E%AC"
+        for i, n in enumerate((name, good)):
+            c.ok("POST", "/torrents", {"magnet": f"magnet:?xt=urn:btih:{i + 1:040}&dn={n}", "paused": True})
+        want = ["a" + "\ufffd" * 3 + "b" + "\ufffd" * 5, "Tên \U0001f3ac"]
+        for _ in range(2):
+            self.assertEqual([t["name"] for t in c.ok("GET", "/torrents")], want)
+            ws = WebSocket(c, f"Authorization: Bearer {c.token}\r\n")
+            self.assertEqual([t["name"] for t in ws.receive()["torrents"]], want)
+            ws.close()
+            status, _, text = self.qbt(port, "auth/login", {"password": c.token})
+            self.assertEqual(status, 200)
+            sid = _["Set-Cookie"].split(";")[0]
+            self.assertEqual([t["name"] for t in json.loads(self.qbt(port, "torrents/info", cookie=sid)[2])], want)
+            self.qbt(port, "torrents/createCategory?x=1&category=%FF", {"a": "b"}, sid)
+            self.assertEqual(self.qbt(port, "torrents/categories", cookie=sid)[0], 200)
+            c.stop()
+            c.start()
 
     # ---- The API of qBittorrent ----
 
@@ -564,7 +605,7 @@ class SwarmTest(unittest.TestCase):
         self.assertNotIn("hunter2", json.dumps(s))
         for bad in ({"upload_rate_limit": -1}, {"upload_rate_limit": "1"}, {"dht": 1}, {"encryption": "maybe"},
                     {"listen_port": 70000}, {"download_dir": "relative"}, {"listen_address": "x"}, {"unknown": 1}, {"schedule": "012"}, {"schedule": "3" * 168},
-                    {"watch_dir": "relative"}, {"ip_filter_file": str(self.root / "no such file")}, {"seed_ratio_limit": -1}, {"webhook_url": "ftp://x"}, {"stun_server": "x"}, {"network_interface": "a,b"}):
+                    {"ip_filter_file": str(self.root / "no such file")}, {"seed_ratio_limit": -1}, {"webhook_url": "ftp://x"}, {"stun_server": "x"}, {"network_interface": "a,b"}):
             with self.subTest(bad=bad):
                 self.assertEqual(c.call("PATCH", "/settings", {"active_seeds": 77, **bad})[0], 400)
         self.assertNotEqual(c.ok("GET", "/settings")["active_seeds"], 77)  # all or nothing
@@ -607,7 +648,7 @@ class SwarmTest(unittest.TestCase):
         self.assertIn("immutable", fetch("/assets/a-1.js")[2]["Cache-Control"])
         for target in ("/../outside.html", "/..%2foutside.html", "/assets/../../outside.html", "/..\\outside.html", "/secret.txt",
                        "/assets", "/nothing.js", "//index.html:x", "/" + str(self.root / "outside.html").replace("\\", "/"),
-                       "/" + (self.root / "outside.html").as_posix().removeprefix(self.root.drive), "/assets//a-1.js"):
+                       "/" + (self.root / "outside.html").as_posix().removeprefix(self.root.drive), "/assets//a-1.js", "?x", "index.html"):
             with self.subTest(target=target):
                 self.assertEqual(fetch(target)[0], 404)
         self.assertEqual(fetch("/api/v1/status")[0], 401)
@@ -748,7 +789,7 @@ class SwarmTest(unittest.TestCase):
         c.stop()
         db = sqlite3.connect(c.data / "core.db")  # turn it back into what 0.1.0 wrote
         db.executescript("DROP TABLE feed_items; DROP TABLE feeds; DROP TABLE rule_episodes; ALTER TABLE torrents DROP COLUMN label;"
-                         "ALTER TABLE torrents DROP COLUMN exempt; ALTER TABLE torrents DROP COLUMN ratio_limit; ALTER TABLE torrents DROP COLUMN time_limit; PRAGMA user_version=1;")
+                         "ALTER TABLE torrents DROP COLUMN exempt; ALTER TABLE torrents DROP COLUMN ratio_limit; ALTER TABLE torrents DROP COLUMN time_limit; DROP TABLE watched_files; PRAGMA user_version=1;")
         db.close()
         c.start()
         t = c.ok("GET", f"/torrents/{tid}")
@@ -802,15 +843,74 @@ class SwarmTest(unittest.TestCase):
         time.sleep(3)
         self.assertEqual(a.ok("GET", f"/torrents/{tid}")["state"], "seeding")
 
-    def test_watched_folder(self):
-        c, watch = self.core(), self.root / "xem thư mục"
+    def test_watched_folders(self):
+        raw = {k: base64.b64decode(v["torrent"]) for k, v in self.torrents.items()}
+        store, out, other = self.root / "kho torrent", self.root / "ra", self.root / "kho 2"
+        for d in (store / "Phim" / "Hài", other):
+            d.mkdir(parents=True)
+        (store / "có sẵn.torrent").write_bytes(raw["v1"])
+        (store / "ghi chú.txt").write_bytes(b"x")
+        c = self.core()
+        places = lambda: {t["name"]: t["save_path"] for t in c.ok("GET", "/torrents")}
+        c.ok("PATCH", "/settings", {"watch_folders": [
+            {"path": str(store), "save_path": str(out), "label": "tự động", "keep_folders": True, "paused": True}, {"path": str(other), "paused": True}]})
+        wait_for("the file that was there", lambda: places() == {"single.bin": str(out)})
+        self.assertEqual(self.wait_state(c, c.ok("GET", "/torrents")[0]["id"], "paused")["label"], "tự động")
+
+        # Copied later into a subfolder, at first only half of it.
+        late = store / "Phim" / "Hài" / "sau.TORRENT"
+        late.write_bytes(raw["multi"][:200])
+        time.sleep(4)
+        self.assertEqual(len(places()), 1)
+        late.write_bytes(raw["multi"])
+        wait_for("the late file", lambda: places().get("multi") == str(out / "Phim" / "Hài"))
+        (other / "x.torrent").write_bytes(raw["multi"])  # known already
+        (other / "hỏng.torrent").write_bytes(b"nonsense")
+        time.sleep(4)
+        self.assertEqual(sorted(p.name for p in store.rglob("*") if p.is_file()), ["có sẵn.torrent", "ghi chú.txt", "sau.TORRENT"])
+
+        # What the user removes stays away, also after a restart, until the file itself is new.
+        for t in c.ok("GET", "/torrents"):
+            c.ok("DELETE", f"/torrents/{t['id']}")
+        time.sleep(7)
+        self.assertEqual(places(), {})
+        c.stop()
+        c.start()
+        time.sleep(7)
+        self.assertEqual(places(), {})
+        late.unlink()
+        time.sleep(7)
+        late.write_bytes(raw["multi"])
+        wait_for("the file that came back", lambda: list(places()) == ["multi"])
+
+        # Torrent files among the downloads are not for us.
+        inside = store / "tải về"
+        c.ok("PATCH", "/settings", {"watch_folders": [{"path": str(store), "save_path": str(inside), "paused": True}]})
+        (inside / "a").mkdir(parents=True)
+        (inside / "a" / "lạ.torrent").write_bytes(raw["v2"])
+        time.sleep(7)
+        self.assertEqual(list(places()), ["multi"])
+        for bad in ([{"path": "relative"}], [{"save_path": str(out)}], [{"path": str(store)}, {"path": str(store)}], [{"path": str(store), "x": 1}],
+                    [{"path": str(store), "paused": 1}], [{"path": str(self.root / "không có")}], [1], "x"):
+            with self.subTest(bad=bad):
+                self.assertEqual(c.call("PATCH", "/settings", {"watch_folders": bad})[0], 400)
+        c.ok("PATCH", "/settings", {"watch_folders": []})
+
+    def test_upgrade_from_version_0_3(self):
+        c, watch = self.core(), self.root / "cũ"
         watch.mkdir()
-        c.ok("PATCH", "/settings", {"watch_dir": str(watch)})
-        (watch / "đúng.torrent").write_bytes(base64.b64decode(self.torrents["multi"]["torrent"]))
-        (watch / "hỏng.torrent").write_bytes(b"nonsense")
-        (watch / "other.txt").write_bytes(b"x")
-        wait_for("added", lambda: [t["name"] for t in c.ok("GET", "/torrents")] == ["multi"])
-        wait_for("renamed", lambda: sorted(p.name for p in watch.iterdir()) == ["hỏng.torrent.invalid", "other.txt", "đúng.torrent.added"], 40)
+        c.stop()
+        db = sqlite3.connect(c.data / "core.db")
+        saved = json.loads(db.execute("SELECT value FROM kv WHERE key = 'settings'").fetchone()[0]) if db.execute("SELECT 1 FROM kv WHERE key = 'settings'").fetchone() else {}
+        saved.pop("watch_folders", None)
+        db.execute("INSERT OR REPLACE INTO kv VALUES ('settings', ?)", (json.dumps({**saved, "watch_dir": str(watch)}).encode(),))
+        db.executescript("DROP TABLE watched_files; PRAGMA user_version=3;")
+        db.close()
+        c.start()
+        self.assertEqual(c.ok("GET", "/settings")["watch_folders"],
+                         [{"path": str(watch), "save_path": "", "label": "", "subfolders": False, "keep_folders": False, "paused": False}])
+        (watch / "a.torrent").write_bytes(base64.b64decode(self.torrents["multi"]["torrent"]))
+        wait_for("added", lambda: [(t["name"], t["save_path"]) for t in c.ok("GET", "/torrents")] == [("multi", str(c.data / "downloads"))])
 
     def test_ip_filter(self):
         c = self.core()

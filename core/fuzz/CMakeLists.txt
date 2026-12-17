@@ -1,0 +1,61 @@
+# Fuzz targets. Linux: see docker/fuzz.Dockerfile. Windows: configure like ../CMakeLists.txt, and only run them in a virtual
+# machine without a network (bench/fuzz_sandbox.py): the inputs delete files and open any address.
+cmake_minimum_required(VERSION 3.20)
+project(torrent_core_fuzz CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(LibtorrentRasterbar REQUIRED)
+find_package(Boost REQUIRED COMPONENTS json)
+find_package(Threads REQUIRED)
+find_package(CURL REQUIRED)
+find_package(pugixml REQUIRED)
+find_package(unofficial-sqlite3 CONFIG QUIET)
+if(unofficial-sqlite3_FOUND)
+  set(sqlite unofficial::sqlite3::sqlite3)
+else()
+  find_package(SQLite3 REQUIRED)
+  set(sqlite SQLite::SQLite3)
+endif()
+
+file(READ ../openapi.json openapi HEX)
+string(REGEX REPLACE "(..)" "0x\\1," openapi "${openapi}")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/openapi.hpp "#pragma once\ninline constexpr unsigned char openapi_json[] = {${openapi}};\n")
+
+if(WIN32)
+  # The libraries are not instrumented, so containers must not be annotated either.
+  add_compile_options(/utf-8 /bigobj /EHsc /Zi /fsanitize=address /fsanitize=fuzzer)
+  add_compile_definitions(_WIN32_WINNT=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN _DISABLE_VECTOR_ANNOTATION _DISABLE_STRING_ANNOTATION)
+endif()
+
+file(GLOB sources ../src/*.cpp)
+list(FILTER sources EXCLUDE REGEX "/(main|server|log)\\.cpp$")
+add_library(core STATIC ${sources} quiet.cpp)
+target_include_directories(core PUBLIC ../src ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(core PUBLIC LibtorrentRasterbar::torrent-rasterbar Boost::json Threads::Threads CURL::libcurl pugixml::pugixml ${sqlite})
+
+foreach(target feed ip_list api connection)
+  add_executable(${target} ${target}.cpp)
+  target_link_libraries(${target} PRIVATE core)
+  if(WIN32)
+    target_sources(${target} PRIVATE ../src/utf8.manifest)
+    target_link_libraries(${target} PRIVATE user32 iphlpapi)
+    target_link_options(${target} PRIVATE /DEBUG /INCREMENTAL:NO)
+  else()
+    target_link_options(${target} PRIVATE -fsanitize=fuzzer)
+  endif()
+endforeach()
+if(WIN32)
+  return()
+endif()
+
+# Those of libtorrent for the parts that we have patched or that have had less time in the field.
+set(LIBTORRENT_SOURCE "" CACHE PATH "source tree of libtorrent")
+foreach(target utp utp_stream torrent_info parse_magnet_uri rtc_peer_conn rtc_tracker_offer sdp_offer websocket_tracker)
+  add_executable(lt_${target} ${LIBTORRENT_SOURCE}/fuzzers/src/${target}.cpp)
+  target_include_directories(lt_${target} PRIVATE ${LIBTORRENT_SOURCE}/deps/libdatachannel/include)
+  target_link_libraries(lt_${target} PRIVATE LibtorrentRasterbar::torrent-rasterbar Boost::json)
+  target_link_options(lt_${target} PRIVATE -fsanitize=fuzzer)
+endforeach()

@@ -2,6 +2,7 @@
 
 #include <libtorrent/ip_filter.hpp>
 
+#include <istream>
 #include <string>
 
 // Reads a block list. Every line is one of: "1.2.3.4", "1.2.3.0/24", "1.2.3.0 - 1.2.3.9", the eMule format
@@ -15,3 +16,4 @@ struct ip_list
 
 // Throws api_error when the file cannot be read or holds no rule at all.
 ip_list read_ip_list(std::string const& file);
+ip_list parse_ip_list(std::istream& in);

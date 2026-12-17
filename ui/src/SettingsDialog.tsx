@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
-import { api, getToken, type Adapter, type Remote, type Settings } from './api'
+import { api, getToken, type Adapter, type Remote, type Settings, type WatchFolder } from './api'
 import { chooseLanguage, languageChoice, t, type Key } from './i18n'
 import { copy, Dialog, FolderInput } from './parts'
 import { qr } from './qr'
 import { Schedule } from './Schedule'
+import { WatchFolders } from './WatchFolders'
 import { choosePlayer, disconnect, inShell, pickFile, setAutostart, shellInfo, shellKind } from './shell'
 
 const KB = new Set(['download_rate_limit', 'upload_rate_limit', 'alt_download_rate_limit', 'alt_upload_rate_limit']) // shown in KB/s, stored in bytes/s
 const groups: { title: Key; keys: Key[] }[] = [
-  { title: 'sDownloads', keys: ['download_dir', 'watch_dir'] },
+  { title: 'sDownloads', keys: ['download_dir', 'watch_folders'] },
   { title: 'sSpeed', keys: ['download_rate_limit', 'upload_rate_limit', 'alt_download_rate_limit', 'alt_upload_rate_limit', 'limit_local_peers', 'schedule_enabled', 'schedule'] },
   { title: 'sQueue', keys: ['active_downloads', 'active_seeds', 'active_limit', 'seed_ratio_limit', 'seed_time_limit'] },
   { title: 'sRss', keys: ['rss_interval'] },
@@ -34,7 +35,7 @@ function QrCode({ text }: { text: string }) {
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [saved, setSaved] = useState<Settings | null>(null)
-  const [draft, setDraft] = useState<Record<string, string | boolean>>({})
+  const [draft, setDraft] = useState<Settings>({})
   const [error, setError] = useState('')
   const [player, setPlayer] = useState(shellInfo?.player ?? null)
   const [autostart, setAutostartDraft] = useState(shellInfo?.autostart ?? false)
@@ -47,9 +48,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
   const shown = (key: string): string | boolean => {
     const v = draft[key] ?? saved[key] ?? ''
-    return typeof v === 'number' ? String(KB.has(key) ? Math.round(v / 1024) : v) : v
+    return typeof v === 'number' ? String(KB.has(key) ? Math.round(v / 1024) : v) : v as string | boolean
   }
-  const set = (key: string, value: string | boolean) => setDraft(d => ({ ...d, [key]: value }))
+  const set = (key: string, value: string | boolean | WatchFolder[]) => setDraft(d => ({ ...d, [key]: value }))
 
   async function save() {
     const change: Settings = {}
@@ -58,7 +59,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       else if (typeof saved![key] === 'number') {
         if (!/^-?\d+$/.test(String(value).trim())) return setError(`${t(key as Key)}: ${value}`)
         change[key] = Number(value) * (KB.has(key) ? 1024 : 1)
-      } else change[key] = value
+      } else if (Array.isArray(value)) change[key] = value.filter(f => f.path.trim())
+      else change[key] = value
     }
     try {
       if (Object.keys(change).length) await api.patchSettings(change)
@@ -104,7 +106,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   )
                 }
                 if (key === 'schedule') return <Schedule key={key} value={String(value)} onChange={v => set(key, v)} />
-                if (key === 'download_dir' || key === 'watch_dir')
+                if (key === 'watch_folders')
+                  return <WatchFolders key={key} value={(draft[key] ?? saved[key]) as WatchFolder[]} onChange={v => set(key, v)} defaultFolder={String(shown('download_dir'))} />
+                if (key === 'download_dir')
                   return <label key={key}>{t(key)}<FolderInput value={String(value)} onChange={v => set(key, v)} /></label>
                 if (key === 'ip_filter_file')
                   return <label key={key}>{t(key)}<span className="with-button">

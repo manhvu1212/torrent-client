@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <string>
 
 // How to reach the outside: the same way as peer traffic, so that a proxy or a VPN address also covers these requests.
@@ -8,6 +9,7 @@ struct fetch_options
 	std::string proxy, proxy_username, proxy_password; // proxy is a curl URL such as socks5h://host:1080; empty = none
 	std::string local_address; // empty = any
 	std::string device; // of the operating system; empty = any
+	std::atomic<bool> const* cancelled = nullptr; // becomes true when nobody waits any more
 	unsigned index_v4 = 0, index_v6 = 0; // the same adapter for Windows
 };
 

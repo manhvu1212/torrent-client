@@ -56,7 +56,8 @@ export interface Peer {
 export interface Tracker { url: string; tier: number; state: 'waiting' | 'updating' | 'working' | 'error'; message: string }
 export interface Pieces { count: number; piece_size: number; have: string }
 export interface Inspection { name: string; size: number | null; duplicate: boolean; files: { index: number; path: string; size: number }[] }
-export type Settings = Record<string, string | number | boolean>
+export interface WatchFolder { path: string; save_path: string; label: string; subfolders: boolean; keep_folders: boolean; paused: boolean }
+export type Settings = Record<string, string | number | boolean | WatchFolder[]>
 export interface Feed { id: number; url: string; title: string; checked_at: number; error: string | null; updating: boolean }
 export interface FeedItem { id: number; title: string; url: string; published: number; added: boolean; error: string | null }
 export interface Rule {
@@ -66,8 +67,8 @@ export interface Creation { state: 'idle' | 'running' | 'done' | 'failed'; name:
 export interface Remote { open: boolean; error: string | null; addresses: string[]; qbt_open: boolean; qbt_error: string | null }
 export interface Adapter { name: string; up: boolean; addresses: string[] }
 
-/** Where a new torrent comes from. `torrent` is the file as base64. */
-export type Source = { magnet: string } | { url: string } | { torrent: string; name: string }
+/** Where a new torrent comes from. `torrent` is the file as base64; `folder` is where it was below the folder that the user chose. */
+export type Source = { magnet: string } | { url: string } | { torrent: string; name: string; folder?: string }
 
 export interface NewTorrent { save_path?: string; paused?: boolean; sequential?: boolean; file_priorities?: number[]; label?: string }
 
@@ -142,5 +143,30 @@ export async function fileToSource(file: File): Promise<Source> {
   const bytes = new Uint8Array(await file.arrayBuffer())
   let binary = ''
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return { torrent: btoa(binary), name: file.name }
+  // Only set when a whole folder was chosen: "chosen/sub/a.torrent".
+  const folder = (file.webkitRelativePath ?? '').split('/').slice(1, -1).join('/')
+  return { torrent: btoa(binary), name: file.name, ...(folder && { folder }) }
+}
+
+export const isTorrentFile = (file: { name: string }) => file.name.toLowerCase().endsWith('.torrent')
+
+/** The torrent files among what was dropped on the window, also those in folders. */
+export async function droppedTorrents(data: DataTransfer): Promise<Source[]> {
+  const entries = [...data.items].map(i => i.webkitGetAsEntry()).filter(e => e !== null), found: Source[] = []
+  const visit = async (entry: FileSystemEntry, folder: string[]) => {
+    if (entry.isFile) {
+      if (!isTorrentFile(entry)) return
+      const source = await fileToSource(await new Promise<File>((r, f) => (entry as FileSystemFileEntry).file(r, f)))
+      found.push(folder.length > 1 ? { ...source, folder: folder.slice(1).join('/') } as Source : source)
+      return
+    }
+    const reader = (entry as FileSystemDirectoryEntry).createReader()
+    for (;;) { // hands out at most 100 at a time
+      const some = await new Promise<FileSystemEntry[]>((r, f) => reader.readEntries(r, f))
+      if (!some.length) break
+      for (const e of some) await visit(e, [...folder, entry.name])
+    }
+  }
+  for (const e of entries) await visit(e, [])
+  return found
 }
